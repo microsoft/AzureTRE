@@ -2235,6 +2235,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#storage-and-network" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage and network
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2501,6 +2512,8 @@
   
     
     
+      
+        
       
         
       
@@ -3224,6 +3237,34 @@
     
   
     Supported Clouds
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../tre-admins/vm-size-availability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    VM Size Availability
   
 
     
@@ -4552,6 +4593,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#storage-and-network" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Storage and network
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -4580,6 +4632,10 @@ Since the connector is 'Managed', your environment or firewall must allow access
 In the future, the SMTP connection should transition into a <a href="https://docs.microsoft.com/en-us/azure/connectors/apis-list#connector-categories">'Built-in connector'</a>, thus running in the same cluster as the Azure Logic Apps host runtime, and using virtual network (VNet) integration capabilities to access resources over a private network.</p>
 <p>As an alternative to the SMTP connector, you can modify the Logic app to use other email and messaging platforms as connectors, like <a href="https://docs.microsoft.com/en-us/azure/connectors/connectors-create-api-office365-outlook">Office 365</a>,
 <a href="https://docs.microsoft.com/en-us/azure/connectors/connectors-create-api-outlook">Outlook.com</a>, <a href="https://docs.microsoft.com/en-us/connectors/mailchimp/">MailChimp</a>, <a href="https://docs.microsoft.com/en-us/connectors/mandrill/">Mandrill</a>.</p>
+<h2 id="storage-and-network">Storage and network</h2>
+<p>The Logic App keeps its runtime state and its files in the core storage account <code>stg&lt;tre_id&gt;</code>. This account accepts traffic only through its private endpoints and from trusted Azure services. The Logic App uses virtual network integration and the app setting <code>WEBSITE_CONTENTOVERVNET</code> to reach the blob, file, queue and table endpoints of the account.</p>
+<p>Terraform creates the content share <code>airlock-notifier-content-&lt;tre_id&gt;</code> before the Logic App. Before version 1.0.15, the platform created the content share <code>airlock-notifier-app-&lt;tre_id&gt;-content</code> outside Terraform. The upgrade to 1.0.15 deploys the workflow to the new share. After the upgrade, you can delete the earlier share.</p>
+<p>If you upgrade the core to version 0.20.0 or later, you must upgrade the notifier to 1.0.15 directly after the core. Azure mounts the content share of earlier notifier versions over the public network, and the storage account no longer accepts this traffic. An earlier notifier fails at the first restart or configuration change of its Logic App after the core upgrade.</p>
 
 
 

@@ -2191,6 +2191,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#ubuntu-archive-key-and-https" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ubuntu archive key and HTTPS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#validate-linux-vm-provisioning" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2617,6 +2628,8 @@
   
     
     
+      
+        
       
         
       
@@ -3340,6 +3353,34 @@
     
   
     Supported Clouds
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../tre-admins/vm-size-availability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    VM Size Availability
   
 
     
@@ -4680,6 +4721,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#ubuntu-archive-key-and-https" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ubuntu archive key and HTTPS
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#validate-linux-vm-provisioning" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4855,6 +4907,10 @@ Repository-list failures are retried and stop the upgrade if they persist.</p>
 This VM bundle requests the <code>$RELEASE-security</code> suite and waits for cloud-init to complete before reporting deployment success.
 For existing Linux VMs, set the security source suite to the VM's release plus <code>-security</code>, for example <code>jammy-security</code>.
 Bundle upgrades do not change existing apt sources or rerun cloud-init. Already-failed VMs need a separate repair or replacement.</p>
+<h2 id="ubuntu-archive-key-and-https">Ubuntu archive key and HTTPS</h2>
+<p>Nexus bundle <code>3.11.6</code> gets the <code>ubuntu</code> and <code>ubuntu-security</code> packages over HTTPS, the same as the other proxies. An upgrade updates the remote URL of the two repositories in place.</p>
+<p>Guacamole Linux VM bundle <code>1.4.10</code> gives the three Ubuntu lines the option <code>signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg</code>, so apt uses the Ubuntu archive key for these sources.
+Bundle upgrades do not change the apt sources of an existing VM. For an existing Linux VM, set the options of the three Ubuntu lines in <code>/etc/apt/sources.list</code> to <code>[signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg]</code>.</p>
 <h2 id="validate-linux-vm-provisioning">Validate Linux VM provisioning</h2>
 <p>Run the <code>linux_vm</code> E2E test explicitly to check Ubuntu 22.04 bootstrap through Nexus.
 The test reuses an enabled, successfully deployed Nexus service at bundle version <code>3.11.0</code> or later.
@@ -5011,14 +5067,14 @@ Leave <code>skipDeployment</code> disabled when validating deployment changes.</
 <tr>
 <td>Ubuntu Packages</td>
 <td>raw</td>
-<td>[http://archive.ubuntu.com/ubuntu/]</td>
+<td>[https://archive.ubuntu.com/ubuntu/]</td>
 <td><code>https://nexus-{TRE_ID}.{LOCATION}.cloudapp.azure.com/repository/ubuntu/</code></td>
 <td>Ubuntu apt packages. A raw proxy passes through any Ubuntu release, so one repo serves all supported distributions.</td>
 </tr>
 <tr>
 <td>Ubuntu Security</td>
 <td>raw</td>
-<td>[http://security.ubuntu.com/ubuntu/]</td>
+<td>[https://security.ubuntu.com/ubuntu/]</td>
 <td><code>https://nexus-{TRE_ID}.{LOCATION}.cloudapp.azure.com/repository/ubuntu-security/</code></td>
 <td>Ubuntu security apt packages. A raw proxy passes through any Ubuntu release, so one repo serves all supported distributions.</td>
 </tr>
