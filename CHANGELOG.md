@@ -10,6 +10,8 @@ ENHANCEMENTS:
 * Add `Standard_B2ls_v2` as a size of the admin VM, and `Standard_B2s_v2` and `Standard_B4s_v2` as sizes of Nexus. Azure does not offer the default sizes `Standard_B2s` and `Standard_B2ms` to all subscriptions in all regions, for example in Switzerland North.
   The defaults do not change, because the sizes that Azure offers depend on the subscription. If Azure does not offer a default size, set `resource_processor_vmss_sku`, `admin_jumpbox_vm_sku` or the Nexus `vm_size` to a size that the [VM size report](docs/tre-admins/vm-size-availability.md) shows as available.
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
+* Register AML compute for branch validation and add private AML service and compute lifecycle checks with Automatic workspace prerequisites and bounded cleanup. ([#5137](https://github.com/microsoft/AzureTRE/issues/5137), [#5138](https://github.com/microsoft/AzureTRE/issues/5138))
+* Add separate Databricks and private-authentication lifecycle selections with isolation checks, private ARM configuration checks and bounded cleanup. (`build-scripts` 1.1.6) ([#5140](https://github.com/microsoft/AzureTRE/issues/5140), [#5160](https://github.com/microsoft/AzureTRE/issues/5160))
 
 BUG FIXES:
 * Change the Porter default of the AML compute instance bundle from `Standard_DS2_v3` to `Standard_D2_v3`, the same as its schema. `Standard_DS2_v3` does not exist. (`tre-user-resource-aml-compute-instance` 0.5.16) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
@@ -24,6 +26,9 @@ BUG FIXES:
 * Accept traffic to the core storage account only through its private endpoints and from trusted Azure services. Add private endpoints for the queue and table services, which the Airlock notifier Logic App uses. The Logic App reaches its content share through the virtual network, and Nexus keeps its boot diagnostics in managed storage.
   The notifier uses the AzureRM provider 4.57.0, which updates the Logic App in one request with all its app settings.
   (`core` 0.20.0, `tre-shared-service-airlock-notifier` 1.0.15, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
+* Build the Azure ML firewall service tag names from the region display name. The service tags API uses short region codes such as `switzerlandn` in 12 regions, including Switzerland North, France Central, Germany West Central and Norway East, so Azure ML failed to deploy or delete there. (`tre-service-azureml` 1.1.9) ([#5327](https://github.com/microsoft/AzureTRE/issues/5327))
+* Fill the missing Switzerland North Databricks storage and Event Hubs endpoints for DNS lookup and firewall rules. (`tre-service-databricks` 1.0.20) ([#5140](https://github.com/microsoft/AzureTRE/issues/5140))
+* Delete the Databricks managed resource group when Databricks leaves it after the workspace delete. With the default storage firewall, Event Grid cannot get a SAS for the workspace storage account, and Databricks then leaves the account and its group. (`tre-shared-service-databricks-private-auth` 0.1.17, `tre-service-databricks` 1.0.20) ([#5328](https://github.com/microsoft/AzureTRE/issues/5328))
 
 ## (0.30.0)
 **BREAKING CHANGES**
