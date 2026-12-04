@@ -345,7 +345,13 @@ resource "terraform_data" "wait_for_backup_cleanup" {
     interpreter = ["/bin/bash", "-c"]
     command     = <<EOT
 set -euo pipefail
-az login --identity
+# Use the cloud and the credentials of the bundle, as the resource processor does.
+az cloud set --name "$${AZURE_ENVIRONMENT:-AzureCloud}"
+if [ "$${ARM_USE_MSI:-true}" = "true" ]; then
+  az login --identity --output none
+else
+  az login --service-principal --username "$ARM_CLIENT_ID" --password "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID" --output none
+fi
 az account set --subscription "${self.input.subscription_id}"
 echo "Checking for backup locks on storage account..."
 for attempt in 1 2 3 4 5; do
