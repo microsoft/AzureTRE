@@ -124,6 +124,12 @@ data "azurerm_key_vault_secret" "client_secret" {
   count        = var.client_secret == local.redacted_senstive_value ? 1 : 0
   name         = "workspace-client-secret"
   key_vault_id = azurerm_key_vault.kv.id
+
+  depends_on = [
+    azurerm_role_assignment.keyvault_deployer_ws_role,
+    azurerm_role_assignment.keyvault_resourceprocessor_ws_role,
+    terraform_data.wait_for_dns_vault
+  ]
 }
 
 # This secret only gets written if Terraform is not responsible for
