@@ -39,6 +39,7 @@ vault_name="arsv-${TRE_ID}-ws-${short_workspace_id}"
 vault_resource_group="rg-${TRE_ID}-ws-${short_workspace_id}"
 
 echo "Authenticating using the managed identity..."
+az cloud set --name "${AZURE_ENVIRONMENT:-AzureCloud}"
 az login --identity --output none
 # When the workspace is not deployed to a dedicated subscription it lives in the same
 # subscription as the rest of the TRE (ARM_SUBSCRIPTION_ID). Select the subscription
