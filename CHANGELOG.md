@@ -24,6 +24,8 @@ BUG FIXES:
 * Accept traffic to the core storage account only through its private endpoints and from trusted Azure services. Add private endpoints for the queue and table services, which the Airlock notifier Logic App uses. The Logic App reaches its content share through the virtual network, and Nexus keeps its boot diagnostics in managed storage.
   The notifier uses the AzureRM provider 4.57.0, which updates the Logic App in one request with all its app settings.
   (`core` 0.20.0, `tre-shared-service-airlock-notifier` 1.0.15, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
+* Reject a template registration with HTTP 422 when its `resourceType` does not match the endpoint, for example a workspace service template posted to `/workspace-templates`. Before this fix, the API ignored `resourceType` and registered the template as the endpoint's type.
+  `resourceType` stays optional, and both `workspace_service` and `workspace-service` spellings are accepted. (`api` 0.29.1) ([#1123](https://github.com/microsoft/AzureTRE/issues/1123))
 
 ## (0.30.0)
 **BREAKING CHANGES**
