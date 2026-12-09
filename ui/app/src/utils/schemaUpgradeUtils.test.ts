@@ -165,4 +165,23 @@ describe("schema upgrade utilities", () => {
 
     expect(result).toEqual({ items: [{ nested: { kept: "yes" } }] });
   });
+
+  it("limits conditional branches to new properties", () => {
+    const schema = {
+      allOf: [
+        {
+          if: { properties: { mode: { const: "a" } }, required: ["mode"] },
+          then: {
+            properties: { existing: { type: "string" }, added: { type: "boolean" } },
+            required: ["existing", "added"],
+          },
+        },
+      ],
+    };
+
+    expect(extractConditionalBlocks(schema, ["added"]).allOf[0].then).toEqual({
+      properties: { added: { type: "boolean" } },
+      required: ["added"],
+    });
+  });
 });

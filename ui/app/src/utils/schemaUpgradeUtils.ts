@@ -406,6 +406,27 @@ export const collectConditionalKeys = (entry: any): string[] => {
   return [...new Set(keys)];
 };
 
+// Keep only the new properties inside a conditional branch so unchanged properties are not offered for review.
+const pruneConditionalBranch = (branch: any, newTopKeys: Set<string>): any => {
+  if (!branch || typeof branch !== "object") return branch;
+  const pruned: any = { ...branch };
+  if (branch.properties) {
+    pruned.properties = Object.fromEntries(Object.entries(branch.properties).filter(([key]) => newTopKeys.has(key)));
+  }
+  if (Array.isArray(branch.required)) {
+    pruned.required = branch.required.filter((key: unknown) => typeof key === "string" && newTopKeys.has(key));
+    if (pruned.required.length === 0) delete pruned.required;
+  }
+  return pruned;
+};
+
+const pruneConditionalEntry = (entry: any, newTopKeys: Set<string>): any => {
+  const pruned: any = { ...entry };
+  if (entry.then) pruned.then = pruneConditionalBranch(entry.then, newTopKeys);
+  if (entry.else) pruned.else = pruneConditionalBranch(entry.else, newTopKeys);
+  return pruned;
+};
+
 // Extract conditional blocks that reference any of the new properties.
 export const extractConditionalBlocks = (schema: any, newKeys: string[]) => {
   const conditionalEntries: any[] = [];
@@ -425,7 +446,7 @@ export const extractConditionalBlocks = (schema: any, newKeys: string[]) => {
       ]);
       const branchTopKeys = branchKeys.map((k) => (typeof k === "string" ? k.split(".")[0] : k));
       if ([...conditionalTopKeys, ...branchTopKeys].some((ck) => newTopKeys.has(ck))) {
-        conditionalEntries.push(entry);
+        conditionalEntries.push(pruneConditionalEntry(entry, newTopKeys));
       }
     }
   });
