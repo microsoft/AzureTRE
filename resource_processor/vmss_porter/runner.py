@@ -564,13 +564,14 @@ async def send_execution_store_failure(
         f"Cannot use the execution record in the management storage account: HTTP {error.status_code} {error.reason}"
     )
     sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
-    await sb_sender.send_messages(
-        ServiceBusMessage(
-            body=service_bus_message_generator(msg_body, status, message),
-            correlation_id=msg_body["id"],
-            session_id=msg_body["operationId"],
+    async with sb_sender:
+        await sb_sender.send_messages(
+            ServiceBusMessage(
+                body=service_bus_message_generator(msg_body, status, message),
+                correlation_id=msg_body["id"],
+                session_id=msg_body["operationId"],
+            )
         )
-    )
     logger.error(f"Sent {status} for {msg_body['id']}, because the execution record store returned {error.status_code}")
 
 
@@ -586,13 +587,14 @@ async def send_recorded_status(msg_body: dict, record: dict, sb_client: ServiceB
             status = statuses.failed_status_string_for[action]
             message = f"{action} action completed successfully, but failed to get outputs."
     sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
-    await sb_sender.send_messages(
-        ServiceBusMessage(
-            body=service_bus_message_generator(msg_body, status, message, outputs, record.get("executionId")),
-            correlation_id=msg_body["id"],
-            session_id=msg_body["operationId"],
+    async with sb_sender:
+        await sb_sender.send_messages(
+            ServiceBusMessage(
+                body=service_bus_message_generator(msg_body, status, message, outputs, record.get("executionId")),
+                correlation_id=msg_body["id"],
+                session_id=msg_body["operationId"],
+            )
         )
-    )
     logger.info(f"Sent the recorded status message for {msg_body['id']}: {status}")
     return status == statuses.pass_status_string_for[action]
 
@@ -612,7 +614,6 @@ async def invoke_porter_action(
     installation_id = msg_body["id"]
     action = msg_body["action"]
     logger.info(f"{action} action starting for {installation_id}...")
-    sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
 
     async def send_status(status: str, deployment_message: str, outputs=None, final: bool = True):
         if final and finish is not None:
@@ -625,11 +626,14 @@ async def invoke_porter_action(
         resource_request_message = service_bus_message_generator(
             msg_body, status, deployment_message, outputs, execution_id
         )
-        await sb_sender.send_messages(
-            ServiceBusMessage(
-                body=resource_request_message, correlation_id=installation_id, session_id=msg_body["operationId"]
+        # Close each sender, or its AMQP connection stays open until Service Bus drops it as idle.
+        sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
+        async with sb_sender:
+            await sb_sender.send_messages(
+                ServiceBusMessage(
+                    body=resource_request_message, correlation_id=installation_id, session_id=msg_body["operationId"]
+                )
             )
-        )
 
     # post an update message to set the status to an 'in progress' one
     await send_status(statuses.in_progress_status_string_for[action], "Job starting", final=False)
