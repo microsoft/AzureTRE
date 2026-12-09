@@ -12,6 +12,8 @@ from vmss_porter.runner import (
     run_porter,
     worker_config,
     _cleanup_param_set,
+    send_execution_store_failure,
+    send_recorded_status,
 )
 import json
 import asyncio
@@ -1393,3 +1395,66 @@ async def test_a_short_storage_failure_leaves_the_message_for_a_redelivery(
     client.get_queue_sender.return_value.send_messages.assert_not_awaited()
     receiver.complete_message.assert_not_awaited()
     assert "with HTTP 503" in mock_logger.error.call_args.args[0]
+
+
+class _TrackingSender:
+    """Records when a status sender is opened, used and closed."""
+
+    def __init__(self, events):
+        self.events = events
+
+    async def __aenter__(self):
+        self.events.append("open")
+        return self
+
+    async def __aexit__(self, *exc_info):
+        self.events.append("close")
+
+    async def send_messages(self, message):
+        self.events.append("send")
+
+
+def _tracking_client(events):
+    client = Mock()
+    client.get_queue_sender.side_effect = lambda **kwargs: _TrackingSender(events)
+    return client
+
+
+STATUS_CONFIG = {"deployment_status_queue": "test_queue"}
+STATUS_MSG_BODY = {"id": "test_id", "action": "install", "stepId": "test_step_id", "operationId": "test_operation_id"}
+
+
+@pytest.mark.asyncio
+@patch("vmss_porter.runner.get_porter_outputs", return_value=(True, None))
+@patch("vmss_porter.runner.build_porter_command", return_value=([["porter", "install"]], None, "tre-params-test", None))
+@patch("vmss_porter.runner.run_porter", return_value=(0, "[]", ""))
+@patch("vmss_porter.runner.service_bus_message_generator", return_value="test_message")
+async def test_invoke_porter_action_closes_status_senders(_, __, ___, ____):
+    events = []
+
+    assert await invoke_porter_action(STATUS_MSG_BODY, _tracking_client(events), STATUS_CONFIG) is True
+
+    # One sender for the "in progress" status and one for the result, each closed after its send.
+    assert events == ["open", "send", "close", "open", "send", "close"]
+
+
+@pytest.mark.asyncio
+@patch("vmss_porter.runner.service_bus_message_generator", return_value="test_message")
+async def test_send_recorded_status_closes_sender(_):
+    events = []
+
+    await send_recorded_status(STATUS_MSG_BODY, {"status": "deployed"}, _tracking_client(events), STATUS_CONFIG)
+
+    assert events == ["open", "send", "close"]
+
+
+@pytest.mark.asyncio
+@patch("vmss_porter.runner.service_bus_message_generator", return_value="test_message")
+async def test_send_execution_store_failure_closes_sender(_):
+    events = []
+
+    await send_execution_store_failure(
+        STATUS_MSG_BODY, HttpResponseError(message="storage error"), _tracking_client(events), STATUS_CONFIG
+    )
+
+    assert events == ["open", "send", "close"]

@@ -24,6 +24,7 @@ BUG FIXES:
 * Accept traffic to the core storage account only through its private endpoints and from trusted Azure services. Add private endpoints for the queue and table services, which the Airlock notifier Logic App uses. The Logic App reaches its content share through the virtual network, and Nexus keeps its boot diagnostics in managed storage.
   The notifier uses the AzureRM provider 4.57.0, which updates the Logic App in one request with all its app settings.
   (`core` 0.20.0, `tre-shared-service-airlock-notifier` 1.0.15, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
+* Close the Service Bus sender after each deployment status message from the resource processor. Each sender that stayed open kept an AMQP connection open until Service Bus closed it as idle, after about 15 minutes. (`resource_processor` 0.13.18) ([#5332](https://github.com/microsoft/AzureTRE/issues/5332))
 
 ## (0.30.0)
 **BREAKING CHANGES**
