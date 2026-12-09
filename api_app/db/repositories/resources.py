@@ -732,6 +732,7 @@ class ResourceRepository(BaseRepository):
         user: User,
         resource_action: str,
         force_version_update: bool = False,
+        allow_pipeline_properties: bool = False,
     ) -> Tuple[Resource, ResourceTemplate]:
         # A document from before the masking of updates can still have real sensitive values.
         history_resource = copy.deepcopy(resource)
@@ -823,8 +824,6 @@ class ResourceRepository(BaseRepository):
                 post_patch_props = self._deep_merge_dicts(post_patch_props, resource_patch.properties)
 
             self._remove_inactive_branch_properties(enriched_target_template, post_patch_props)
-            self._remove_inactive_branch_properties(enriched_target_template, resource.properties)
-
             resource.templateVersion = resource_patch.templateVersion
 
         if new_template is not None or (resource_patch.properties is not None and len(resource_patch.properties) > 0):
@@ -836,6 +835,7 @@ class ResourceRepository(BaseRepository):
                 current_properties=resource.properties,
                 target_template=new_template,
                 candidate_properties=post_patch_props if is_template_upgrade else None,
+                allow_pipeline_properties=allow_pipeline_properties,
             )
 
             # if we're here then we're valid - update the props + persist if present
@@ -1044,6 +1044,7 @@ class ResourceRepository(BaseRepository):
         current_properties: Optional[dict] = None,
         target_template: Optional[ResourceTemplate] = None,
         candidate_properties: Optional[dict] = None,
+        allow_pipeline_properties: bool = False,
     ):
         # get the enriched (combined) template for the old/current template
         enriched_template = resource_template_repo.enrich_template(resource_template, is_update=True)
@@ -1229,7 +1230,7 @@ class ResourceRepository(BaseRepository):
                 is_upgrade and schema_path in target_template_properties and schema_path not in old_template_properties
             )
 
-            if is_updateable or is_new_on_upgrade:
+            if is_updateable or is_new_on_upgrade or (allow_pipeline_properties and prop_path in pipeline_properties):
                 return True
 
             if current_properties is not None and is_upgrade:
@@ -1288,7 +1289,7 @@ class ResourceRepository(BaseRepository):
                     and (resource_patch.properties is not None and prop_name in resource_patch.properties)
                     and is_all_leaves_allowed(prop_name, prop_val)
                 )
-                or prop_name in pipeline_properties
+                or (allow_pipeline_properties and prop_name in pipeline_properties)
                 or (current_properties is not None and prop_name in merged_properties)
             ):
                 update_template["properties"][prop_name] = copy.deepcopy(prop)
@@ -1314,6 +1315,35 @@ class ResourceRepository(BaseRepository):
                     _adjust_required(item, in_items)
 
         _adjust_required(update_template)
+
+        missing_patch = object()
+
+        def relax_unchanged_redacted_values(schema: Any, sensitive_node: dict, value: Any, patch: Any):
+            if value == REDACTED_SENSITIVE_VALUE and patch is missing_patch:
+                schema.clear()
+                return
+            if isinstance(value, dict) and isinstance(schema, dict):
+                for key, item in value.items():
+                    child_schema = schema.get("properties", {}).get(key)
+                    if child_schema is None:
+                        continue
+                    child_sensitive = node_for_key(sensitive_node, key)
+                    child_patch = patch.get(key, missing_patch) if isinstance(patch, dict) else missing_patch
+                    relax_unchanged_redacted_values(child_schema, child_sensitive, item, child_patch)
+            elif isinstance(value, list) and isinstance(schema, dict):
+                item_schema = schema.get("items")
+                if isinstance(item_schema, dict):
+                    for index, item in enumerate(value):
+                        child_sensitive = node_for_index(sensitive_node, index)
+                        child_patch = patch[index] if isinstance(patch, list) and index < len(patch) else missing_patch
+                        relax_unchanged_redacted_values(item_schema, child_sensitive, item, child_patch)
+
+        relax_unchanged_redacted_values(
+            update_template,
+            sensitive_schema(enriched_template),
+            merged_properties,
+            resource_patch.properties if resource_patch.properties is not None else {},
+        )
 
         validation_input = resource_patch.model_dump()
         validation_input["properties"] = merged_properties

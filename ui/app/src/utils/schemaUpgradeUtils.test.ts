@@ -31,6 +31,19 @@ describe("schema upgrade utilities", () => {
     expect(isPropertyRequiredInState(schema, "mode", { mode: "else" })).toBe(true);
   });
 
+  it("matches conditions that only declare required properties", () => {
+    const schema = {
+      allOf: [
+        {
+          if: { required: ["mode"] },
+          then: { properties: { value: { type: "string" } } },
+        },
+      ],
+    };
+
+    expect(isKeyActiveInTemplate(schema, "value", { mode: "enabled" })).toBe(true);
+  });
+
   it("prunes nested properties and required fields", () => {
     const schema = {
       type: "object",
@@ -58,6 +71,30 @@ describe("schema upgrade utilities", () => {
         },
       },
       required: ["parent"],
+    });
+  });
+
+  it("removes property restrictions from nested pruned nodes", () => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        parent: {
+          type: "object",
+          additionalProperties: false,
+          properties: { kept: { type: "string" } },
+        },
+      },
+    };
+
+    expect(pruneSchemaNode(schema, ["parent.kept"])).toEqual({
+      type: "object",
+      properties: {
+        parent: {
+          type: "object",
+          properties: { kept: { type: "string" } },
+        },
+      },
     });
   });
 

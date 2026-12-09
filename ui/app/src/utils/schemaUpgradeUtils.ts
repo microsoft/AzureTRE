@@ -216,10 +216,10 @@ export const getNestedUiSchema = (uiSchema: any, path: string): any => {
 
 // Utility to check if a simple JSON Schema condition matches the current state
 export const matchesIfCondition = (ifSchema: any, state: any): boolean => {
-  if (!ifSchema || !ifSchema.properties) return false;
+  if (!ifSchema || typeof ifSchema !== "object") return false;
   const required: string[] = Array.isArray(ifSchema.required) ? ifSchema.required : [];
   if (required.some((key) => getNestedValue(state, key) === undefined)) return false;
-  for (const [key, cond] of Object.entries(ifSchema.properties)) {
+  for (const [key, cond] of Object.entries(ifSchema.properties ?? {})) {
     const val = getNestedValue(state, key);
     // JSON Schema: an absent property satisfies `properties` unless it is also required.
     if (val === undefined) continue;
@@ -309,7 +309,10 @@ export const pruneSchemaNode = (schemaNode: any, activeKeys: string[]): any => {
   }
 
   if (!schemaNode.properties || typeof schemaNode.properties !== "object") {
-    return { ...schemaNode };
+    const result = { ...schemaNode };
+    delete result.additionalProperties;
+    delete result.unevaluatedProperties;
+    return result;
   }
 
   const prunedProperties: Record<string, any> = Object.create(null);
@@ -367,6 +370,8 @@ export const pruneSchemaNode = (schemaNode: any, activeKeys: string[]): any => {
     ...schemaNode,
     properties: prunedProperties,
   };
+  delete result.additionalProperties;
+  delete result.unevaluatedProperties;
 
   if (prunedRequired.length > 0) {
     result.required = prunedRequired;
@@ -473,8 +478,14 @@ export const getConditionalPropertyKeysForTriggers = (template: any, triggerKeys
     if (condition.then?.properties) {
       dependentKeys.push(...getAllPropertyKeys(condition.then.properties));
     }
+    if (Array.isArray(condition.then?.required)) {
+      dependentKeys.push(...condition.then.required);
+    }
     if (condition.else?.properties) {
       dependentKeys.push(...getAllPropertyKeys(condition.else.properties));
+    }
+    if (Array.isArray(condition.else?.required)) {
+      dependentKeys.push(...condition.else.required);
     }
   });
 
