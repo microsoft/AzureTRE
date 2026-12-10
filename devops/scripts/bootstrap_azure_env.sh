@@ -50,6 +50,9 @@ set_account_context() {
 
   export SUB_ID="${SUB_ID_VALUE}"
   export TENANT_ID="${TENANT_ID_VALUE}"
+  if [[ -z "${ARM_SUBSCRIPTION_ID:-}" ]]; then
+    export ARM_SUBSCRIPTION_ID="${SUB_ID_VALUE}"
+  fi
 
   export ARM_STORAGE_USE_AZUREAD=true
   export ARM_USE_AZUREAD=true
