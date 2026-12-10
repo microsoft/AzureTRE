@@ -6,7 +6,7 @@ ENV GITEA__actions__ENABLED=false
 ARG CERTIFICATE_URL
 RUN apk add --no-cache 'ca-certificates>=20261020-r0' 'ca-certificates-bundle>=20261020-r0' \
     && if [ -n "$CERTIFICATE_URL" ]; then \
-        wget -O /usr/local/share/ca-certificates/mysql.crt "$CERTIFICATE_URL" && update-ca-certificates; \
+        wget -q -O /usr/local/share/ca-certificates/mysql.crt "$CERTIFICATE_URL" && update-ca-certificates; \
     fi
 COPY . /
 

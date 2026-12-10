@@ -50,9 +50,10 @@ RUN wget -O "${GUACAMOLE_HOME}/guacamole.war" "http://apache.org/dyn/closer.cgi?
 
 RUN OAUTH2_PROXY_ARCHIVE=oauth2-proxy.tar.gz && \
     wget -O "$OAUTH2_PROXY_ARCHIVE" "https://github.com/oauth2-proxy/oauth2-proxy/releases/download/v7.15.6/oauth2-proxy-v7.15.6.linux-amd64.tar.gz" --progress=dot:mega && \
-    echo "91b3e86d9c2de679a516e6696704e3fd1acf67e8b8f7be77b618f086f72fb1f0  $OAUTH2_PROXY_ARCHIVE" | sha256sum -c - && \
+    echo "91b3e86d9c2de679a516e6696704e3fd1acf67e8b8f7be77b618f086f72fb1f0  $OAUTH2_PROXY_ARCHIVE" > "$OAUTH2_PROXY_ARCHIVE.sha256" && \
+    sha256sum -c "$OAUTH2_PROXY_ARCHIVE.sha256" && \
     tar zxpf "$OAUTH2_PROXY_ARCHIVE" -C "$OAUTH2_PROXY_HOME" --strip-components=1 && \
-    rm -f "$OAUTH2_PROXY_ARCHIVE"
+    rm -f "$OAUTH2_PROXY_ARCHIVE" "$OAUTH2_PROXY_ARCHIVE.sha256"
 
 RUN wget -O "/tmp/applicationinsights-agent.jar" "https://github.com/microsoft/ApplicationInsights-Java/releases/download/3.7.4/applicationinsights-agent-3.7.4.jar" --progress=dot:mega
 
