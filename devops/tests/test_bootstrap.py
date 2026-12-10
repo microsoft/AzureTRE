@@ -1185,5 +1185,52 @@ class ManagementDeployTests(BlobReadinessChecks, TerraformScriptTests):
         self.assertEqual(self.sleeps(), [])
 
 
+class BootstrapAzureEnvSubscriptionFallbackTests(unittest.TestCase):
+    def _run_bootstrap_env(self, initial_arm_sub=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mock_bin = root / "bin"
+            mock_bin.mkdir()
+            az = mock_bin / "az"
+            az.write_text(
+                '#!/bin/bash\n'
+                'case "$*" in\n'
+                '  *"--query name"*) echo "Mock Subscription" ;;\n'
+                '  *"--query id"*) echo "sub-from-az-cli" ;;\n'
+                '  *"--query tenantId"*) echo "tenant-from-az-cli" ;;\n'
+                'esac\n'
+            )
+            az.chmod(0o755)
+            env = {
+                "PATH": f"{mock_bin}{os.pathsep}{os.environ['PATH']}",
+                "USE_ENV_VARS_NOT_FILES": "1",
+            }
+            if initial_arm_sub is not None:
+                env["ARM_SUBSCRIPTION_ID"] = initial_arm_sub
+            script = DEVOPS / "scripts" / "bootstrap_azure_env.sh"
+            res = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'. "{script}" >/dev/null && printf "%s|%s" "${{ARM_SUBSCRIPTION_ID:-}}" "${{SUB_ID:-}}"',
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return res.stdout.split("|", 1)
+
+    def test_defaults_arm_subscription_id_from_az_cli_when_unset(self):
+        arm_sub, sub_id = self._run_bootstrap_env()
+        self.assertEqual(sub_id, "sub-from-az-cli")
+        self.assertEqual(arm_sub, "sub-from-az-cli")
+
+    def test_preserves_explicit_arm_subscription_id(self):
+        arm_sub, sub_id = self._run_bootstrap_env("explicit-sub-id")
+        self.assertEqual(sub_id, "sub-from-az-cli")
+        self.assertEqual(arm_sub, "explicit-sub-id")
+
+
 if __name__ == "__main__":
     unittest.main()
