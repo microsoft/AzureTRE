@@ -6,7 +6,11 @@
   Also upgrade the Sonatype Nexus shared service to 3.11.6. Earlier versions keep the boot diagnostics of the Nexus VM in the core storage account. Until the upgrade, the boot diagnostics view of that VM does not load from outside the virtual network. ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
 
 ENHANCEMENTS:
+* Allow deleting enabled virtual machines in one action from the UI. The UI disables the VM before deleting it. ([#4816](https://github.com/microsoft/AzureTRE/issues/4816))
 * Report the VM sizes that the repository uses and their availability in one or more Azure regions, for VMs and Azure ML compute, with `devops/scripts/vm_size_report.py` or the **VM Size Availability** workflow. See [VM size availability](docs/tre-admins/vm-size-availability.md). (`devops` 0.8.0) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
+* Add `Standard_B2ls_v2` as a size of the admin VM, and `Standard_B2s_v2` and `Standard_B4s_v2` as sizes of Nexus. Azure does not offer the default sizes `Standard_B2s` and `Standard_B2ms` to all subscriptions in all regions, for example in Switzerland North.
+  The defaults do not change, because the sizes that Azure offers depend on the subscription. If Azure does not offer a default size, set `resource_processor_vmss_sku`, `admin_jumpbox_vm_sku` or the Nexus `vm_size` to a size that the [VM size report](docs/tre-admins/vm-size-availability.md) shows as available.
+  (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 * Add `Standard_B2ls_v2` as a size of the admin VM, and `Standard_B2s_v2` and `Standard_B4s_v2` as sizes of Nexus. Azure does not offer the default sizes `Standard_B2s` and `Standard_B2ms` to all subscriptions in all regions, for example in Switzerland North.
   The defaults do not change, because the sizes that Azure offers depend on the subscription. If Azure does not offer a default size, set `resource_processor_vmss_sku`, `admin_jumpbox_vm_sku` or the Nexus `vm_size` to a size that the [VM size report](docs/tre-admins/vm-size-availability.md) shows as available.
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))

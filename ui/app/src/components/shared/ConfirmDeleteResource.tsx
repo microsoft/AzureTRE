@@ -64,6 +64,13 @@ export const ConfirmDeleteResource: React.FunctionComponent<ConfirmDeleteProps> 
       ResultType.JSON,
     );
 
+    // Check timeout again after the API request completes.
+    if (Date.now() - startTime >= timeoutMilliseconds) {
+      throw {
+        userMessage: "Timed out while disabling the VM. The VM has not been deleted. Please check its status and try again.",
+      };
+    }
+
     const operation = result.operation as Operation;
     dispatch(addUpdateOperation(operation));
 
