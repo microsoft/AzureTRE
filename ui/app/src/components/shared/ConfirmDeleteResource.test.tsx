@@ -2,7 +2,7 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, createPartialFluentUIMock, act } from "../../test-utils";
 import { ConfirmDeleteResource } from "./ConfirmDeleteResource";
-import { Resource } from "../../models/resource";
+import { Resource, VMPowerStates } from "../../models/resource";
 import { ResourceType } from "../../models/resourceType";
 import { WorkspaceContext } from "../../contexts/WorkspaceContext";
 import { Provider } from "react-redux";
@@ -12,7 +12,7 @@ import { configureStore } from "@reduxjs/toolkit";
 const mockApiCall = vi.fn();
 vi.mock("../../hooks/useAuthApiCall", () => ({
   useAuthApiCall: () => mockApiCall,
-  HttpMethod: { Delete: "DELETE" },
+  HttpMethod: { Delete: "DELETE", Patch: "PATCH", Get: "GET" },
   ResultType: { JSON: "JSON" },
 }));
 
@@ -263,5 +263,78 @@ describe("ConfirmDeleteResource Component", () => {
     });
 
     expect(mockOnDismiss).not.toHaveBeenCalled();
+  });
+
+  it("disables an enabled VM, waits for disable, then deletes it", async () => {
+    const vmResource = {
+      ...mockResource,
+      resourceType: ResourceType.UserResource,
+      azureStatus: { powerState: VMPowerStates.Running },
+    } as Resource;
+
+    mockApiCall
+      .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updating" } })
+      .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updated" } })
+      .mockResolvedValueOnce({ operation: { id: "delete-1", status: "deleting" } });
+
+    vi.useFakeTimers();
+    try {
+      renderWithContext(<ConfirmDeleteResource resource={vmResource} onDismiss={mockOnDismiss} />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("primary-button"));
+      });
+
+      expect(mockApiCall).toHaveBeenNthCalledWith(
+        1, vmResource.resourcePath, "PATCH", "test-app-id-uri",
+        { isEnabled: false }, "JSON", undefined, undefined, vmResource._etag
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+
+      expect(mockApiCall).toHaveBeenNthCalledWith(
+        2, `${vmResource.resourcePath}/operations/disable-1`,
+        "GET", "test-app-id-uri", undefined, "JSON"
+      );
+      expect(mockApiCall).toHaveBeenNthCalledWith(
+        3, vmResource.resourcePath, "DELETE", "test-app-id-uri", undefined, "JSON"
+      );
+      expect(mockOnDismiss).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not delete an enabled VM when disabling fails", async () => {
+    const vmResource = {
+      ...mockResource,
+      resourceType: ResourceType.UserResource,
+      azureStatus: { powerState: VMPowerStates.Running },
+    } as Resource;
+
+    mockApiCall
+      .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updating" } })
+      .mockResolvedValueOnce({
+        operation: { id: "disable-1", status: "updating_failed", message: "Disable failed" },
+      });
+
+    vi.useFakeTimers();
+    try {
+      renderWithContext(<ConfirmDeleteResource resource={vmResource} onDismiss={mockOnDismiss} />);
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("primary-button"));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+
+      expect(mockApiCall).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("exception-layout")).toHaveTextContent("could not disable this VM");
+      expect(screen.getByTestId("exception-layout")).toHaveTextContent("It has not been deleted");
+      expect(mockOnDismiss).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
