@@ -22,5 +22,8 @@ COPY ./terraform/import_review_resources.terraform "${BUNDLE_DIR}"/terraform/imp
 
 # PORTER_MIXINS
 
+# Disable Terraform checkpoint
+ENV CHECKPOINT_DISABLE=1
+
 # Use the BUNDLE_DIR build argument to copy files into the bundle
 COPY --link . ${BUNDLE_DIR}/
