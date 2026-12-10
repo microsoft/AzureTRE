@@ -29,6 +29,9 @@ COPY --from=import-reviewvm ./terraform/download_review_data.ps1 ${BUNDLE_DIR}/t
 
 # PORTER_MIXINS
 
+# Disable Terraform checkpoint
+ENV CHECKPOINT_DISABLE=1
+
 # Fail the build if the bundled CLI cannot select a user-assigned identity.
 RUN az login --help > /tmp/azure-login-help && \
     grep -q -- '--client-id' /tmp/azure-login-help && \
