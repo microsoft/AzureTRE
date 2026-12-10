@@ -35,8 +35,12 @@ jobs:
           "$RUNNER_TEMP/tre-venv/bin/python" -m pip install -r requirements.txt
           echo "$RUNNER_TEMP/tre-venv/bin" >> "$GITHUB_PATH"
           npm install --global pajv@1.2.0
-      - name: Run unit tests from the repository root
-        run: pytest --ignore=e2e_tests
+      - name: Run unit tests with coverage
+        run: |
+          pytest --ignore=e2e_tests \
+            --cov=api_app/api --cov=api_app/auth --cov=api_app/core --cov=api_app/db --cov=api_app/event_grid --cov=api_app/models --cov=api_app/resources --cov=api_app/service_bus --cov=api_app/services \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml
 
   lint:
     name: Lint
