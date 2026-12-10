@@ -1,12 +1,13 @@
-ARG GITEA_TAG=1.17.3
-ARG CERTIFICATE_URL=https://www.digicert.com/CACerts/BaltimoreCyberTrustRoot.crt.pem
+ARG GITEA_TAG=28.4.0
 
 FROM gitea/gitea:${GITEA_TAG}
-# need to pass args to stage
+# Azure Database for MySQL uses roots included in the Alpine CA bundle.
+ENV GITEA__actions__ENABLED=false
 ARG CERTIFICATE_URL
-RUN wget -q -O /usr/local/share/ca-certificates/mysql.crt.pem ${CERTIFICATE_URL} && update-ca-certificates
+RUN apk add --no-cache 'ca-certificates>=20261020-r0' 'ca-certificates-bundle>=20261020-r0' \
+    && if [ -n "$CERTIFICATE_URL" ]; then \
+        wget -q -O /usr/local/share/ca-certificates/mysql.crt "$CERTIFICATE_URL" && update-ca-certificates; \
+    fi
 COPY . /
 
-RUN /usr/sbin/adduser -D -g users gitea
-
-ENTRYPOINT ["/bin/bash", "-c",  "./configure_gitea.sh & /usr/bin/entrypoint"]
+ENTRYPOINT ["/bin/bash", "-c",  "bash /configure_gitea.sh & exec /usr/bin/entrypoint"]
