@@ -1,4 +1,5 @@
-import { Spinner, SpinnerSize } from "@fluentui/react";
+import { Spinner, SpinnerSize, Text, useTheme } from "@fluentui/react";
+import { errorId, FieldErrorProps } from "@rjsf/utils";
 import { useEffect, useMemo, useState } from "react";
 import { LoadingState } from "../../../models/loadingState";
 import { HttpMethod, ResultType, useAuthApiCall } from "../../../hooks/useAuthApiCall";
@@ -19,6 +20,37 @@ interface ResourceFormProps {
   onCreateResource: (operation: Operation) => void;
   workspaceApplicationIdURI?: string;
 }
+
+const TEXT_FIELD_WIDGETS = new Set(["text", "textarea", "password", "email", "uri", "updown"]);
+
+const FieldErrorTemplate = ({ errors = [], idSchema, schema, uiSchema }: FieldErrorProps) => {
+  const theme = useTheme();
+  const widget = uiSchema?.["ui:widget"];
+  const hasOptions = Boolean(schema?.enum || schema?.oneOf || schema?.anyOf);
+  const usesTextField =
+    !hasOptions &&
+    (schema?.type === "string" || schema?.type === "number" || schema?.type === "integer") &&
+    (widget === undefined || (typeof widget === "string" && TEXT_FIELD_WIDGETS.has(widget)));
+
+  // Fluent UI's BaseInputTemplate already passes rawErrors to TextField.errorMessage.
+  if (errors.length === 0 || usesTextField) {
+    return null;
+  }
+
+  return (
+    <div id={errorId(idSchema)} role="alert">
+      {errors.map((error, index) => (
+        <Text
+          key={index}
+          variant="small"
+          styles={{ root: { color: theme.semanticColors.errorText, display: "block", paddingTop: 4 } }}
+        >
+          {error}
+        </Text>
+      ))}
+    </div>
+  );
+};
 
 export const ResourceForm: React.FunctionComponent<ResourceFormProps> = (props: ResourceFormProps) => {
   const [template, setTemplate] = useState<any | null>(null);
@@ -166,6 +198,7 @@ export const ResourceForm: React.FunctionComponent<ResourceFormProps> = (props: 
                 formData={formData}
                 uiSchema={uiSchema}
                 validator={validator}
+                templates={{ FieldErrorTemplate }}
                 onSubmit={(e: any) => createUpdateResource(e.formData)}
               />
             )}
