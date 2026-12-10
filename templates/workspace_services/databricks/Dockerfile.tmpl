@@ -3,6 +3,8 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 # PORTER_INIT
 
+ENV CHECKPOINT_DISABLE=1
+
 RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 
 # Install git - required for https://registry.terraform.io/modules/claranet/regions/azurerm

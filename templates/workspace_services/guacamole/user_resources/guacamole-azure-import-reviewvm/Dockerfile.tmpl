@@ -3,6 +3,8 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 # PORTER_INIT
 
+ENV CHECKPOINT_DISABLE=1
+
 # The Terraform mixin mirrors providers at build time by running `terraform init`
 # on the copied terraform/ directory. That init reads the shared Windows VM
 # module referenced from windowsvm.tf, so the module must be present *before* the
