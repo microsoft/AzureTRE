@@ -203,4 +203,43 @@ describe("ResourceForm validation and submission", () => {
     );
     expect(apiCall).toHaveBeenCalledTimes(2);
   });
+
+  it("renders field-level errors under checkbox and dropdown fields", async () => {
+    const choiceTemplate = {
+      name: "choice-template",
+      type: "object",
+      title: "Resource",
+      required: ["accept_terms", "tier"],
+      properties: {
+        accept_terms: { type: "boolean", title: "Accept terms", enum: [true], default: false },
+        tier: { type: "string", title: "Tier", enum: ["basic", "standard"] },
+      },
+      uiSchema: { "ui:order": ["*"] },
+    };
+    apiCall.mockImplementation(async (_path, method) =>
+      method === "GET" ? structuredClone(choiceTemplate) : { operation },
+    );
+
+    const onCreateResource = vi.fn();
+    const { container } = render(
+      <ResourceForm
+        templateName="choice-template"
+        templatePath={templatePath}
+        resourcePath="/workspaces"
+        onCreateResource={onCreateResource}
+      />,
+    );
+
+    await screen.findByRole("checkbox", { name: /^Accept terms/ });
+    fireEvent.submit(container.querySelector("form")!);
+
+    await waitFor(() => {
+      const checkboxError = container.querySelector("#root_accept_terms__error");
+      const dropdownError = container.querySelector("#root_tier__error");
+      expect(checkboxError?.textContent).toMatch(/allowed values/);
+      expect(dropdownError?.textContent).toMatch(/must have required property/);
+    });
+    expect(apiCall).toHaveBeenCalledTimes(1);
+    expect(onCreateResource).not.toHaveBeenCalled();
+  });
 });
