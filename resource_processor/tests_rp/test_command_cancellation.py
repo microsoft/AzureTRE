@@ -65,6 +65,8 @@ while True:
         return await run_command_helper(command, *args, **kwargs)
 
     sender = AsyncMock()
+    sender.__aenter__ = AsyncMock(return_value=sender)
+    sender.__aexit__ = AsyncMock(return_value=False)
     client = Mock()
     client.get_queue_sender.return_value = sender
     config = {"porter_env": dict(os.environ), "deployment_status_queue": "test"}
