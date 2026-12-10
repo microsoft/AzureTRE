@@ -12,12 +12,10 @@
 | `MGMT_STORAGE_ACCOUNT_NAME` | The name of the storage account to hold the Terraform state and other deployment artifacts. |
 | `TERRAFORM_STATE_CONTAINER_NAME` | The name of the blob container to hold the Terraform state *Default value is `tfstate`.* |
 | `ACR_NAME` | A globally unique name for the Azure Container Registry (ACR) that will be created to store deployment images. |
+| `DISABLE_ACR_PUBLIC_ACCESS` | *Optional.* Set to `true` to disable public (anonymous) access to the management ACR. |
 | `EXTERNAL_KEY_STORE_ID` | The ID of the external Key Vault to store CMKs in. Should not be set if `ENCRYPTION_KV_NAME` is set and only required if `ENABLE_CMK_ENCRYPTION` is true. |
 | `ENCRYPTION_KV_NAME` | The name of the Key Vault for encryption keys. Should not be set if `EXTERNAL_KEY_STORE_ID` is set and only required if `ENABLE_CMK_ENCRYPTION` is true. |
 | `ARM_SUBSCRIPTION_ID` | *Optional for manual deployment. If not specified the `az cli` selected subscription will be used.* The Azure subscription ID for all resources. |
-| `ARM_CLIENT_ID` | *Optional for manual deployment without logged-in credentials.* The client whose azure identity will be used to deploy the solution. For CI/CD, this is set via repository variables. |
-| `ARM_CLIENT_SECRET` | *Optional for manual deployment without logged-in credentials.* The password of the client defined in `ARM_CLIENT_ID`. **Note:** For CI/CD using GitHub Actions, this is no longer required as OIDC authentication is used instead. |
-| `ARM_TENANT_ID` | *Optional for manual deployment. If not specified the `az cli` selected subscription will be used.* The Microsoft Entra ID tenant of the client defined in `ARM_CLIENT_ID`. For CI/CD, this is set via repository variables. |
 
 ## For Azure TRE instance in `/config.yaml`
 
@@ -35,14 +33,18 @@
 | `STATEFUL_RESOURCES_LOCKED` | If set to `false` locks on stateful resources won't be created. A recommended setting for developers. |
 | `KV_PURGE_PROTECTION_ENABLED` | If set to `false` the core Key Vault's purge protection will be disabled so it can be reused upon deletion. A recommended setting for developers. |
 | `ENABLE_AIRLOCK_MALWARE_SCANNING` | If False, Airlock requests will skip the malware scanning stage. If set to True, Defender for Storage will be enabled. |
+| `ENABLE_AIRLOCK_EMAIL_CHECK` | *Optional.* Require users to have an email address before an Airlock request is created (boolean). |
 | `ENABLE_LEGACY_AIRLOCK` | Set to `true` by default. Deploys the legacy per-stage airlock storage accounts alongside the consolidated accounts. Set to `false` only once no `airlock_version=1` workspaces or in-flight v1 requests remain; doing so permanently deletes the legacy accounts and any data still in them. |
 | `ENABLE_LOCAL_DEBUGGING` | Set to `false` by default. Setting this to `true` will ensure that Azure resources are accessible from your local development machine. (e.g. ServiceBus and Cosmos) |
-| `PUBLIC_DEPLOYMENT_IP_ADDRESS` | The public IP address of the machine that is deploying TRE. (Your desktop or the build agents). In certain locations a dynamic script to retrieve this from [https://ipecho.net/plain](https://ipecho.net/plain) does not work. If this is the case, then you can 'hardcode' your IP. |
+| `LOGGING_LEVEL` | *Optional (developer settings).* Logging level for the API and Resource Processor. Allowed values: `ERROR`, `WARNING`, `INFO`, `DEBUG`. |
+| `ENABLE_DNS_POLICY` | *Optional.* Enable DNS policy on the Azure Firewall to restrict DNS resolution to the allowed domain list (boolean). |
+| `ALLOWED_DNS` | *Optional.* List of additional allowed DNS entries added to `allowed-dns.json`. |
 | `RESOURCE_PROCESSOR_VMSS_SKU` | The SKU of the VMMS to use for the resource processing VM. |
 | `CORE_APP_SERVICE_PLAN_SKU` | The SKU of AppService plans created for the core infrastructure. |
 | `WORKSPACE_APP_SERVICE_PLAN_SKU` | Optional. The SKU used for AppService plan used in E2E tests unless otherwise specified. Default value is `P1v2`. |
 | `RESOURCE_PROCESSOR_VMSS_SKU` | Optional. The SKU of the resource processor VMSS. Defaults to `Standard_B2s`. |
 | `RESOURCE_PROCESSOR_NUMBER_PROCESSES_PER_INSTANCE` | Optional. The number of processes to instantiate when the Resource Processor starts. Equates to the number of parallel deployment operations possible in your TRE. Defaults to `5`. |
+| `RP_BUNDLE_VALUES` | *Optional.* JSON string of key/value pairs passed to template bundles via the Resource Processor. |
 | `FIREWALL_SKU` | Optional. The SKU of the Azure Firewall instance. Default value is `Standard`. Allowed values [`Basic`, `Standard`, `Premium`]. See [Azure Firewall SKU feature comparison](https://learn.microsoft.com/en-us/azure/firewall/choose-firewall-sku). |
 | `APP_GATEWAY_SKU` | Optional. The SKU of the Application Gateway. Default value is `Standard_v2`. Allowed values [`Standard_v2`, `WAF_v2`] |
 | `DEPLOY_BASTION` | Optional. If set to `true`, an Azure Bastion instance will be deployed. Default value is `true`. |
@@ -70,3 +72,15 @@
   | `SWAGGER_UI_CLIENT_ID` | Swagger (OpenAPI) UI application (client) ID. |
   | `WORKSPACE_API_CLIENT_ID` | Each workspace is secured behind it's own AD Application |
   | `WORKSPACE_API_CLIENT_SECRET` | Each workspace is secured behind it's own AD Application. This is the secret for that application. |
+
+## Deployment / CI-only variables (not in `/config.yaml`)
+
+These variables are used by deployment scripts or CI/CD workflows and are not defined in `config_schema.json`.
+
+| <div style="width: 330px">Environment variable name</div> | Description |
+| ------------------------- | ----------- |
+| `ARM_CLIENT_ID` | *Optional for manual deployment without logged-in credentials.* The client whose azure identity will be used to deploy the solution. For CI/CD, this is set via repository variables. |
+| `ARM_CLIENT_SECRET` | *Optional for manual deployment without logged-in credentials.* The password of the client defined in `ARM_CLIENT_ID`. **Note:** For CI/CD using GitHub Actions, this is no longer required as OIDC authentication is used instead. |
+| `ARM_TENANT_ID` | *Optional for manual deployment. If not specified the `az cli` selected subscription will be used.* The Microsoft Entra ID tenant of the client defined in `ARM_CLIENT_ID`. For CI/CD, this is set via repository variables. |
+| `AZURE_CREDENTIALS` | Deployment credentials JSON used in CI/CD automation workflows rather than `/config.yaml`. |
+| `PUBLIC_DEPLOYMENT_IP_ADDRESS` | The public IP address of the machine that is deploying TRE. (Your desktop or the build agents). In certain locations a dynamic script to retrieve this from [https://ipecho.net/plain](https://ipecho.net/plain) does not work. If this is the case, then you can 'hardcode' your IP. |

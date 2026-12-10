@@ -29,13 +29,14 @@
         "mgmt_storage_account_name": {
           "description": "The name of the storage account to hold the Terraform state and other deployment artifacts.",
           "type": "string",
-          "pattern": "[A-Za-z09]+",
+          "pattern": "^[a-z0-9]{3,24}$",
           "minLength": 3,
           "maxLength": 24
         },
         "terraform_state_container_name": {
           "description": "Optional. The name of the blob container to hold the Terraform state. Default value is `tfstate`.",
           "type": "string",
+          "default": "tfstate",
           "pattern": "^[a-z0-9](?!.*--)[a-z0-9-]{1,61}[a-z0-9]$",
           "minLength": 3,
           "maxLength": 63
@@ -43,7 +44,7 @@
         "acr_name": {
           "description": "A globally unique name for the Azure Container Registry (ACR) that will be created to store deployment images.",
           "type": "string",
-          "pattern": "^[a-zA-Z0-9]*$",
+          "pattern": "^[a-z0-9]{5,50}$",
           "minLength": 5,
           "maxLength": 50
         },
@@ -68,9 +69,7 @@
       "required": [
         "mgmt_resource_group_name",
         "mgmt_storage_account_name",
-        "terraform_state_container_name",
-        "acr_name",
-        "arm_subscription_id"
+        "acr_name"
       ]
     },
     "tre": {
@@ -104,11 +103,20 @@
         },
         "firewall_sku": {
           "description": "SKU of the Azure Firewall.",
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Basic",
+            "Standard",
+            "Premium"
+          ]
         },
         "app_gateway_sku": {
           "description": "SKU of the Application Gateway.",
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Standard_v2",
+            "WAF_v2"
+          ]
         },
         "deploy_bastion": {
           "description": "Deploy Azure Bastion.",
@@ -116,7 +124,13 @@
         },
         "bastion_sku": {
           "description": "SKU of the Azure Bastion.",
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "Developer",
+            "Standard",
+            "Basic",
+            "Premium"
+          ]
         },
         "custom_domain": {
           "description": "Custom domain name.",
