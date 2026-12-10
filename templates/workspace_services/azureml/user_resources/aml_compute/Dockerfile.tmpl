@@ -3,6 +3,8 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 # PORTER_INIT
 
+ENV CHECKPOINT_DISABLE=1
+
 # PORTER_MIXINS
 
 # Use the BUNDLE_DIR build argument to copy files into the bundle

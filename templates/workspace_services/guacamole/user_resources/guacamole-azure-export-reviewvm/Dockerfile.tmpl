@@ -3,6 +3,8 @@ FROM --platform=linux/amd64 debian:bookworm-slim
 
 # PORTER_INIT
 
+ENV CHECKPOINT_DISABLE=1
+
 # The Terraform mixin mirrors providers at build time by running `terraform init`
 # on the copied terraform/ directory. The export review VM keeps only its
 # airlock-export networking (terraform/network.tf) locally and shares the rest of
