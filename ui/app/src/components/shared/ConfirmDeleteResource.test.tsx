@@ -265,7 +265,7 @@ describe("ConfirmDeleteResource Component", () => {
     expect(mockOnDismiss).not.toHaveBeenCalled();
   });
 
-  it("disables an enabled VM, waits for disable, then deletes it", async () => {
+  it("disables an enabled VM, waits for disable finalization, then deletes it", async () => {
     const vmResource = {
       ...mockResource,
       resourceType: ResourceType.UserResource,
@@ -274,32 +274,67 @@ describe("ConfirmDeleteResource Component", () => {
 
     mockApiCall
       .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updating" } })
-      .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updated" } })
+      .mockResolvedValueOnce({
+        operation: {
+          id: "disable-1",
+          status: "updated",
+          steps: [{ statusUpdateComplete: false }],
+        },
+      })
+      .mockResolvedValueOnce({
+        operation: {
+          id: "disable-1",
+          status: "updated",
+          steps: [{ statusUpdateComplete: true }],
+        },
+      })
       .mockResolvedValueOnce({ operation: { id: "delete-1", status: "deleting" } });
 
     vi.useFakeTimers();
+
     try {
       renderWithContext(<ConfirmDeleteResource resource={vmResource} onDismiss={mockOnDismiss} />);
+
       await act(async () => {
         fireEvent.click(screen.getByTestId("primary-button"));
       });
 
       expect(mockApiCall).toHaveBeenNthCalledWith(
-        1, vmResource.resourcePath, "PATCH", "test-app-id-uri",
-        { isEnabled: false }, "JSON", undefined, undefined, vmResource._etag
+        1,
+        vmResource.resourcePath,
+        "PATCH",
+        "test-app-id-uri",
+        { isEnabled: false },
+        "JSON",
+        undefined,
+        undefined,
+        vmResource._etag,
       );
 
+      // First poll: updated, but finalization is incomplete.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10000);
       });
 
+      expect(mockApiCall).toHaveBeenCalledTimes(2);
+      expect(mockOnDismiss).not.toHaveBeenCalled();
+
+      // Second poll: finalization is complete, so deletion starts.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+
+      expect(mockApiCall).toHaveBeenCalledTimes(4);
+
       expect(mockApiCall).toHaveBeenNthCalledWith(
-        2, `${vmResource.resourcePath}/operations/disable-1`,
-        "GET", "test-app-id-uri", undefined, "JSON"
+        4,
+        vmResource.resourcePath,
+        "DELETE",
+        "test-app-id-uri",
+        undefined,
+        "JSON",
       );
-      expect(mockApiCall).toHaveBeenNthCalledWith(
-        3, vmResource.resourcePath, "DELETE", "test-app-id-uri", undefined, "JSON"
-      );
+
       expect(mockOnDismiss).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -313,11 +348,9 @@ describe("ConfirmDeleteResource Component", () => {
       azureStatus: { powerState: VMPowerStates.Running },
     } as Resource;
 
-    mockApiCall
-      .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updating" } })
-      .mockResolvedValueOnce({
-        operation: { id: "disable-1", status: "updating_failed", message: "Disable failed" },
-      });
+    mockApiCall.mockResolvedValueOnce({ operation: { id: "disable-1", status: "updating" } }).mockResolvedValueOnce({
+      operation: { id: "disable-1", status: "updating_failed", message: "Disable failed" },
+    });
 
     vi.useFakeTimers();
     try {

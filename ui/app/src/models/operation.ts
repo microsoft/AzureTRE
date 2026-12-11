@@ -26,6 +26,7 @@ export interface OperationStep {
   status: string;
   message: string;
   updatedWhen: number;
+  statusUpdateComplete: boolean;
 }
 
 export const awaitingStates = ["awaiting_deployment", "awaiting_update", "awaiting_deletion", "awaiting_action"];

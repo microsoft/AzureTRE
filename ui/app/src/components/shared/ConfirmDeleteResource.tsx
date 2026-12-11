@@ -50,52 +50,58 @@ export const ConfirmDeleteResource: React.FunctionComponent<ConfirmDeleteProps> 
   };
 
   const waitForDisable = async (operationId: string) => {
-  const timeoutMilliseconds = 5 * 60 * 1000;
-  const startTime = Date.now();
+    const timeoutMilliseconds = 5 * 60 * 1000;
+    const startTime = Date.now();
 
-  while (Date.now() - startTime < timeoutMilliseconds) {
-    await new Promise((resolve) => window.setTimeout(resolve, config.pollingDelayMilliseconds));
+    while (Date.now() - startTime < timeoutMilliseconds) {
+      await new Promise((resolve) => window.setTimeout(resolve, config.pollingDelayMilliseconds));
 
-    const result = await apiCall(
-      `${props.resource.resourcePath}/${ApiEndpoint.Operations}/${operationId}`,
-      HttpMethod.Get,
-      wsAuth ? workspaceCtx.workspaceApplicationIdURI : undefined,
-      undefined,
-      ResultType.JSON,
-    );
+      const result = await apiCall(
+        `${props.resource.resourcePath}/${ApiEndpoint.Operations}/${operationId}`,
+        HttpMethod.Get,
+        wsAuth ? workspaceCtx.workspaceApplicationIdURI : undefined,
+        undefined,
+        ResultType.JSON,
+      );
 
-    // Check timeout again after the API request completes.
-    if (Date.now() - startTime >= timeoutMilliseconds) {
-      throw {
-        userMessage: "Timed out while disabling the VM. The VM has not been deleted. Please check its status and try again.",
-      };
+      // Check timeout again after the API request completes.
+      if (Date.now() - startTime >= timeoutMilliseconds) {
+        throw {
+          userMessage:
+            "Timed out while disabling the VM. The VM has not been deleted. Please check its status and try again.",
+        };
+      }
+
+      const operation = result.operation as Operation;
+      dispatch(addUpdateOperation(operation));
+
+      const allStepsFinalized =
+        Array.isArray(operation.steps) &&
+        operation.steps.length > 0 &&
+        operation.steps.every((step) => step.statusUpdateComplete);
+
+      if (operation.status === "updated" && allStepsFinalized) {
+        return;
+      }
+
+      if (failedStates.includes(operation.status)) {
+        throw {
+          userMessage: `TRE could not disable this VM. It has not been deleted. ${operation.message || ""}`,
+        };
+      }
+
+      if (completedStates.includes(operation.status) && operation.status !== "updated") {
+        throw {
+          userMessage: `The VM disable operation finished with status "${operation.status}". The VM has not been deleted.`,
+        };
+      }
     }
 
-    const operation = result.operation as Operation;
-    dispatch(addUpdateOperation(operation));
-
-    if (operation.status === "updated") {
-      return;
-    }
-
-    if (failedStates.includes(operation.status)) {
-      throw {
-        userMessage: `TRE could not disable this VM. It has not been deleted. ${operation.message || ""}`,
-      };
-    }
-
-    if (completedStates.includes(operation.status)) {
-      throw {
-        userMessage: `The VM disable operation finished with status "${operation.status}". The VM has not been deleted.`,
-      };
-    }
-  }
-
-  throw {
-    userMessage: "Timed out while disabling the VM. The VM has not been deleted. Please check its status and try again.",
+    throw {
+      userMessage:
+        "Timed out while disabling the VM. The VM has not been deleted. Please check its status and try again.",
+    };
   };
-};
-
 
   const deleteCall = async () => {
     setLoading(LoadingState.Loading);
@@ -143,12 +149,7 @@ export const ConfirmDeleteResource: React.FunctionComponent<ConfirmDeleteProps> 
   };
 
   return (
-    <Dialog
-      hidden={false}
-      onDismiss={() => props.onDismiss()}
-      dialogContentProps={deleteProps}
-      modalProps={modalProps}
-    >
+    <Dialog hidden={false} onDismiss={() => props.onDismiss()} dialogContentProps={deleteProps} modalProps={modalProps}>
       {loading === LoadingState.Ok && (
         <DialogFooter>
           <PrimaryButton text="Delete" onClick={() => deleteCall()} />
