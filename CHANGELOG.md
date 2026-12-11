@@ -27,9 +27,9 @@ BUG FIXES:
 * Set `principal_type` on every `azurerm_role_assignment` resource whose principal is a managed identity, service principal or Entra ID group. Azure Resource Manager treats an omitted `principalType` as absent when a delegated role assignment (for example the Resource Processor's own Owner/User Access Administrator grant) carries an ABAC condition that constrains `Microsoft.Authorization/roleAssignments:PrincipalType`.
   Without the argument, Terraform's role assignment requests fail `AuthorizationFailed` in any tenant that applies such a condition to its deployer identity, even though the same template works in a tenant without the condition.
   Four role assignments whose principal depends on how `terraform apply` is run (`devops`'s `current_user_to_key_vault_crypto_officer`, `core`'s `keyvault_deployer_role`, `tre-workspace-base`'s `keyvault_deployer_ws_role`, and `core`'s appgateway `stgwriter`) are intentionally left unchanged,
-  because their principal can be a human user or a CI/CD service principal depending on the deployment process.
-  (`core` 0.20.1, `devops` 0.8.1, `tre-workspace-base` 2.12.6, `tre-service-azureml` 1.1.9, `tre-workspace-service-health` 1.0.1, `tre-workspace-service-gitea` 2.0.2, `tre-shared-service-gitea` 1.2.7, `tre-service-guacamole` 0.14.9, `tre-workspace-service-ohdsi` 0.3.15,
-  `tre-shared-service-airlock-notifier` 1.0.16, `tre-shared-service-certs` 0.9.1, `tre-shared-service-cyclecloud` 1.0.1, `tre-shared-service-sonatype-nexus` 3.11.7) ([#ISSUE_NUMBER](https://github.com/microsoft/AzureTRE/issues/ISSUE_NUMBER))
+  because their principal can be a human user or a CI/CD service principal depending on the deployment process. `tre-workspace-unrestricted` and `tre-workspace-airlock-import-review` copy `tre-workspace-base`'s Terraform directory into their own bundles, so both also get a version bump.
+  (`core` 0.20.1, `devops` 0.8.1, `tre-workspace-base` 2.12.6, `tre-workspace-unrestricted` 0.15.5, `tre-workspace-airlock-import-review` 0.18.5, `tre-service-azureml` 1.1.9, `tre-workspace-service-health` 1.0.1, `tre-workspace-service-gitea` 2.0.2, `tre-shared-service-gitea` 1.2.7,
+  `tre-service-guacamole` 0.14.9, `tre-workspace-service-ohdsi` 0.3.15, `tre-shared-service-airlock-notifier` 1.0.16, `tre-shared-service-certs` 0.9.1, `tre-shared-service-cyclecloud` 1.0.1, `tre-shared-service-sonatype-nexus` 3.11.7) ([#5344](https://github.com/microsoft/AzureTRE/issues/5344))
 
 ## (0.30.0)
 **BREAKING CHANGES**
