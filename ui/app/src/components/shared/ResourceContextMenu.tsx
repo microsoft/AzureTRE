@@ -103,10 +103,16 @@ export const ResourceContextMenu: React.FunctionComponent<ResourceContextMenuPro
     {
       key: "delete",
       text: "Delete",
-      title: props.resource.isEnabled ? "Resource must be disabled before deleting" : "Delete this resource",
+      title: props.resource.isEnabled
+        ? isVirtualMachineResource(props.resource)
+          ? "Disable this VM automatically, then delete it"
+          : "Resource must be disabled before deleting"
+        : "Delete this resource",
       iconProps: { iconName: "Delete" },
       onClick: () => setShowDelete(true),
-      disabled: props.resource.isEnabled || props.componentAction === ComponentAction.Lock,
+      disabled:
+        (props.resource.isEnabled && !isVirtualMachineResource(props.resource)) ||
+        props.componentAction === ComponentAction.Lock,
     },
   ];
 

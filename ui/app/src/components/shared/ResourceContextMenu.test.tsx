@@ -199,4 +199,45 @@ describe("ResourceContextMenu custom actions", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mockInvokeAction).toHaveBeenCalledWith(expect.objectContaining({ id: "resource-1" }), "stop");
   });
+
+  it("enables Delete for an enabled VM", () => {
+    render(
+      <ResourceContextMenu
+        resource={resource({ azureStatus: { powerState: VMPowerStates.Running } })}
+        componentAction={ComponentAction.None}
+        commandBar
+      />,
+    );
+
+    const deleteButton = screen.getByRole("button", { name: "Delete" });
+    expect(deleteButton).toBeEnabled();
+    expect(deleteButton).toHaveAttribute(
+      "title",
+      "Disable this VM automatically, then delete it",
+    );
+  });
+
+  it("keeps Delete disabled for an enabled non-VM resource", () => {
+    render(
+      <ResourceContextMenu
+        resource={resource({ resourceType: ResourceType.WorkspaceService })}
+        componentAction={ComponentAction.None}
+        commandBar
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+
+  it("keeps Delete disabled for a locked VM", () => {
+    render(
+      <ResourceContextMenu
+        resource={resource({ azureStatus: { powerState: VMPowerStates.Running } })}
+        componentAction={ComponentAction.Lock}
+        commandBar
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
 });

@@ -253,12 +253,14 @@ class DeploymentStatusUpdater:
 
         return complete_message
 
+
     async def update_status_in_database(self, message: DeploymentStatusUpdateMessage):
         """
-        Get the operation the message references, and find the step within the operation that is to be updated
-        Update the status of the step. If it's a single step operation, copy the status into the operation status. If it's a multi step,
-        update the step and set the overall status to "pipeline_deploying".
-        If there is another step in the operation after this one, process the substitutions + patch, then enqueue a message to process it.
+        Get the operation the message references, and find the step within the operation that is to be updated.
+        Update the status of the step. If it's a single step operation, copy the status into the operation status.
+        If it's a multi step, update the step and set the overall status to "pipeline_deploying".
+        If there is another step in the op after this one, process the substitutions + patch, then enqueue a message
+        to process it.
         """
         result = False
 
@@ -305,11 +307,21 @@ class DeploymentStatusUpdater:
             step_to_update.status = message.status
             step_to_update.message = message.message
             step_to_update.updatedWhen = get_timestamp()
-            # A status without an execution ID also clears the ID of the step, so a run can replace that status. For
-            # example, a second worker sends a failure without an ID after HTTP 403, while the first worker still runs.
+
+            # A status without an execution ID also clears the ID of the step, so a run can replace that status.
+            # For example, a second worker sends a failure without an ID after HTTP 403 while the first worker still runs.
             step_to_update.executionId = message.executionId
+
             # Repeated runs make the final status complete only after its writes and dispatch.
             track_completion = uninstall_operation or message.executionId is not None
+
+            # Older resource processors may send successful single-step Upgrade callbacks without an execution ID.
+            # These callbacks still need a completion marker after their resource writes have succeeded.
+            track_legacy_single_step_upgrade = (
+                operation.action == RequestAction.Upgrade
+                and len(operation.steps) == 1
+                and message.executionId is None
+            )
 
             # update the overall headline operation status
             await self.update_overall_operation_status(operation, step_to_update, is_last_step)
@@ -336,6 +348,7 @@ class DeploymentStatusUpdater:
                 else step_to_update.status
             )
             await self.resource_repo.update_item(resource)
+
             if uninstall_operation and str(resource_id) != operation.resourceId:
                 await self.update_primary_uninstall_status(operation, primary_status)
 
@@ -403,7 +416,7 @@ class DeploymentStatusUpdater:
                     if uninstall_operation:
                         await self.update_primary_uninstall_status(operation)
 
-            if track_completion:
+            if track_completion or track_legacy_single_step_upgrade:
                 # Save only after the resource writes and dispatch. A retry must
                 # resume those effects if an earlier database write succeeded.
                 step_to_update.statusUpdateComplete = True
@@ -419,6 +432,7 @@ class DeploymentStatusUpdater:
             logger.exception("Failed to update status")
 
         return result
+
 
     def ignore_repeated_status(
         self, operation: Operation, step: OperationStep, message: DeploymentStatusUpdateMessage
