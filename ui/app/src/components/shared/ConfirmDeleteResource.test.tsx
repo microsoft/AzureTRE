@@ -370,4 +370,58 @@ describe("ConfirmDeleteResource Component", () => {
       vi.useRealTimers();
     }
   });
+  it("does not delete an enabled VM when the disable status response arrives after the timeout", async () => {
+    const vmResource = {
+      ...mockResource,
+      resourceType: ResourceType.UserResource,
+      azureStatus: { powerState: VMPowerStates.Running },
+    } as Resource;
+
+    let resolvePendingPoll: (value: any) => void = () => {};
+    const pendingPoll = new Promise<any>((resolve) => {
+      resolvePendingPoll = resolve;
+    });
+
+    mockApiCall
+      .mockResolvedValueOnce({ operation: { id: "disable-1", status: "updating" } })
+      .mockReturnValueOnce(pendingPoll);
+
+    vi.useFakeTimers();
+
+    try {
+      renderWithContext(<ConfirmDeleteResource resource={vmResource} onDismiss={mockOnDismiss} />);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("primary-button"));
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000);
+      });
+
+      expect(mockApiCall).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      });
+
+      await act(async () => {
+        resolvePendingPoll({
+          operation: {
+            id: "disable-1",
+            status: "updated",
+            steps: [{ statusUpdateComplete: true }],
+          },
+        });
+        await Promise.resolve();
+      });
+
+      expect(mockApiCall).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("exception-layout")).toHaveTextContent("Timed out");
+      expect(screen.getByTestId("exception-layout")).toHaveTextContent("The VM has not been deleted");
+      expect(mockOnDismiss).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
