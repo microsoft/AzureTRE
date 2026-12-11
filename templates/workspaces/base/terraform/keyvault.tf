@@ -63,6 +63,7 @@ resource "azurerm_role_assignment" "keyvault_resourceprocessor_ws_role" {
   scope                = azurerm_key_vault.kv.id
   role_definition_name = "Key Vault Administrator"
   principal_id         = data.azurerm_user_assigned_identity.resource_processor_vmss_id.principal_id
+  principal_type       = "ServicePrincipal"
 
 
 }

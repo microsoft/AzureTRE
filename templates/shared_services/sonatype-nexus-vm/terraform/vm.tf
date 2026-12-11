@@ -97,12 +97,14 @@ resource "azurerm_role_assignment" "keyvault_nexus_secret_role" {
   scope                = each.value
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.nexus_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "acr_pull_nexus_role" {
   scope                = data.azurerm_container_registry.mgmt_acr.id
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.nexus_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_linux_virtual_machine" "nexus" {

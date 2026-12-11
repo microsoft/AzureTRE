@@ -114,6 +114,7 @@ resource "azurerm_role_assignment" "servicebus_sender_airlock_blob_created" {
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_system_topic.airlock_blob_created.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_system_topic.airlock_blob_created
@@ -125,6 +126,7 @@ resource "azurerm_role_assignment" "airlock_core_blob_data_contributor" {
   scope                = azurerm_storage_account.sa_airlock_core.id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azurerm_user_assigned_identity.airlock_id.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 # Blob access is stage-limited; import-in-progress also requires Private Link.
@@ -132,6 +134,7 @@ resource "azurerm_role_assignment" "api_core_blob_data_contributor" {
   scope                = azurerm_storage_account.sa_airlock_core.id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = var.api_principal_id
+  principal_type       = "ServicePrincipal"
 
   condition_version = "2.0"
   condition         = <<-EOT
@@ -258,6 +261,7 @@ resource "azurerm_role_assignment" "servicebus_sender_airlock_workspace_global_b
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_system_topic.airlock_workspace_global_blob_created.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_system_topic.airlock_workspace_global_blob_created
@@ -315,6 +319,7 @@ resource "azurerm_role_assignment" "airlock_workspace_global_blob_data_contribut
   scope                = azurerm_storage_account.sa_airlock_workspace_global.id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azurerm_user_assigned_identity.airlock_id.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 # Blob access is enforced by workspace ABAC role assignments.
@@ -322,4 +327,5 @@ resource "azurerm_role_assignment" "api_workspace_global_blob_delegator" {
   scope                = azurerm_storage_account.sa_airlock_workspace_global.id
   role_definition_name = "Storage Blob Delegator"
   principal_id         = var.api_principal_id
+  principal_type       = "ServicePrincipal"
 }

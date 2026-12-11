@@ -177,24 +177,28 @@ resource "azurerm_role_assignment" "mgmt_storage_account_blob_contributor" {
   scope                = var.mgmt_storage_account_id
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "vmss_acr_pull" {
   scope                = var.acr_id
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "vmss_sb_sender" {
   scope                = var.service_bus_namespace_id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "vmss_sb_receiver" {
   scope                = var.service_bus_namespace_id
   role_definition_name = "Azure Service Bus Data Receiver"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "subscription_administrator" {
@@ -202,6 +206,7 @@ resource "azurerm_role_assignment" "subscription_administrator" {
   scope                = var.subscription_id != "" ? "/subscriptions/${var.subscription_id}" : data.azurerm_subscription.current.id
   role_definition_name = "User Access Administrator"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "subscription_contributor" {
@@ -209,12 +214,14 @@ resource "azurerm_role_assignment" "subscription_contributor" {
   scope                = var.subscription_id != "" ? "/subscriptions/${var.subscription_id}" : data.azurerm_subscription.current.id
   role_definition_name = "Contributor"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "keyvault_vmss_role" {
   scope                = var.key_vault_id
   role_definition_name = "Key Vault Administrator"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id // id-vmss-<TRE_ID>
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "vmss_kv_encryption_key_user" {
@@ -222,6 +229,7 @@ resource "azurerm_role_assignment" "vmss_kv_encryption_key_user" {
   scope                = var.key_store_id
   role_definition_name = "Key Vault Crypto Officer"
   principal_id         = azurerm_user_assigned_identity.vmss_msi.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_private_endpoint" "mgmtblobpe" {
