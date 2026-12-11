@@ -116,6 +116,7 @@ resource "azurerm_role_assignment" "guac_acr_pull" {
   scope                = data.azurerm_container_registry.mgmt_acr.id
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.guacamole_id.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_private_endpoint" "guacamole" {
@@ -146,4 +147,5 @@ resource "azurerm_role_assignment" "keyvault_guacamole_ws_role" {
   scope                = data.azurerm_key_vault.ws.id
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.guacamole_id.principal_id
+  principal_type       = "ServicePrincipal"
 }

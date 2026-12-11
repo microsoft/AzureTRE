@@ -14,6 +14,7 @@ resource "azurerm_role_assignment" "kv_encryption_key_user" {
   scope                = var.key_store_id
   role_definition_name = "Key Vault Crypto Service Encryption User"
   principal_id         = azurerm_user_assigned_identity.encryption_identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_key_vault_key" "encryption_key" {

@@ -359,6 +359,7 @@ resource "azurerm_role_assignment" "airlock_blob_data_contributor" {
   scope                = local.airlock_sa_blob_data_contributor[count.index]
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azurerm_user_assigned_identity.airlock_id.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_role_assignment" "api_sa_data_contributor" {
@@ -366,6 +367,7 @@ resource "azurerm_role_assignment" "api_sa_data_contributor" {
   scope                = local.api_sa_data_contributor[count.index]
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = var.api_principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 # These resources predate the enable_legacy_airlock toggle; preserve their state addresses.

@@ -95,6 +95,7 @@ resource "azurerm_role_assignment" "subscription_contributor" {
   scope                = data.azurerm_subscription.primary.id
   role_definition_name = "Contributor"
   principal_id         = azurerm_virtual_machine.cyclecloud.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_network_interface" "cyclecloud" {

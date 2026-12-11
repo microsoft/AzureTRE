@@ -41,6 +41,7 @@ resource "azurerm_role_assignment" "keyvault_apiidentity_role" {
   scope                = azurerm_key_vault.kv.id
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.id.principal_id // id-api-<TRE_ID>
+  principal_type       = "ServicePrincipal"
 }
 
 data "azurerm_private_dns_zone" "vaultcore" {

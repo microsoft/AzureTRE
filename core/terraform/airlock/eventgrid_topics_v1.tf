@@ -26,6 +26,7 @@ resource "azurerm_role_assignment" "servicebus_sender_import_inprogress_blob_cre
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_system_topic.import_inprogress_blob_created[0].identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_system_topic.import_inprogress_blob_created
@@ -61,6 +62,7 @@ resource "azurerm_role_assignment" "servicebus_sender_import_rejected_blob_creat
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_system_topic.import_rejected_blob_created[0].identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_system_topic.import_rejected_blob_created
@@ -95,6 +97,7 @@ resource "azurerm_role_assignment" "servicebus_sender_import_blocked_blob_create
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_system_topic.import_blocked_blob_created[0].identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_system_topic.import_blocked_blob_created
@@ -130,6 +133,7 @@ resource "azurerm_role_assignment" "servicebus_sender_export_approved_blob_creat
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_system_topic.export_approved_blob_created[0].identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_system_topic.export_approved_blob_created

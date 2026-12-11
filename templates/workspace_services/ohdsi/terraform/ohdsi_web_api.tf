@@ -29,6 +29,7 @@ resource "azurerm_role_assignment" "keyvault_ohdsi_secret_role" {
   scope                = each.value
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.ohdsi_webapi_id.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_linux_web_app" "ohdsi_webapi" {

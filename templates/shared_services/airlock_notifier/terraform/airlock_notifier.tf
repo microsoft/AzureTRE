@@ -33,6 +33,7 @@ resource "azurerm_role_assignment" "servicebus_logic_app" {
   scope                = data.azurerm_servicebus_namespace.core.id
   role_definition_name = "Azure Service Bus Data Owner"
   principal_id         = azurerm_logic_app_standard.logic_app.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 # The core storage account accepts traffic only through its private endpoints, so the platform

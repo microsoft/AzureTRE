@@ -13,6 +13,7 @@ resource "azurerm_role_assignment" "kv_mgmt_encryption_key_user" {
   scope                = local.key_store_id
   role_definition_name = "Key Vault Crypto Service Encryption User"
   principal_id         = azurerm_user_assigned_identity.tre_mgmt_encryption[0].principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 # Key used to encrypt management resources

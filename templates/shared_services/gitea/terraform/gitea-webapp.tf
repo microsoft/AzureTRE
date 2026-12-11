@@ -182,6 +182,7 @@ resource "azurerm_role_assignment" "keyvault_gitea_secret_role" {
   scope                = each.value
   role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.gitea_id.principal_id
+  principal_type       = "ServicePrincipal"
 }
 
 resource "azurerm_key_vault_secret" "gitea_password" {
@@ -203,4 +204,5 @@ resource "azurerm_role_assignment" "gitea_acrpull_role" {
   scope                = data.azurerm_container_registry.mgmt_acr.id
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.gitea_id.principal_id
+  principal_type       = "ServicePrincipal"
 }

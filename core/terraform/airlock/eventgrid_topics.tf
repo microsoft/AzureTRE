@@ -28,6 +28,7 @@ resource "azurerm_role_assignment" "servicebus_sender_step_result" {
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_topic.step_result.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_topic.step_result
@@ -83,6 +84,7 @@ resource "azurerm_role_assignment" "servicebus_sender_status_changed" {
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_topic.status_changed.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_topic.status_changed
@@ -132,6 +134,7 @@ resource "azurerm_role_assignment" "servicebus_sender_data_deletion" {
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_topic.data_deletion.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_topic.data_deletion
@@ -184,6 +187,7 @@ resource "azurerm_role_assignment" "servicebus_sender_scan_result" {
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_topic.scan_result[0].identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_topic.scan_result
@@ -219,6 +223,7 @@ resource "azurerm_role_assignment" "servicebus_sender_airlock_notification" {
   scope                = var.airlock_servicebus.id
   role_definition_name = "Azure Service Bus Data Sender"
   principal_id         = azurerm_eventgrid_topic.airlock_notification.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
 
   depends_on = [
     azurerm_eventgrid_topic.airlock_notification
