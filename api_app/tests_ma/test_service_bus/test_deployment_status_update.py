@@ -1155,6 +1155,7 @@ async def test_a_repeated_final_status_does_not_dispatch_the_next_step_twice(per
 
 
 async def test_a_repeated_final_status_finishes_the_writes_of_the_first_copy(persisted_pipeline):
+
     updater, stored, message, send, (_, success, _) = persisted_pipeline
     save = updater.resource_repo.update_item.side_effect
     writes = []
@@ -1285,3 +1286,30 @@ async def test_an_ignored_status_is_not_logged_as_a_database_update(logger, pers
     logged = " ".join(str(call.args[0]) for call in logger.info.call_args_list)
     assert "Ignoring a status from another run" in logged
     assert "Update status in DB" not in logged
+
+
+
+@pytest.mark.parametrize("persisted_pipeline", [RequestAction.Upgrade], indirect=True)
+async def test_single_step_upgrade_legacy_success_marks_status_update_complete(persisted_pipeline):
+    updater, stored, message, send, (_, success, _) = persisted_pipeline
+    stored["operation"].steps = stored["operation"].steps[:1]
+
+    result = await updater.update_status_in_database(message(success, execution_id=None))
+
+    assert result is True
+    assert stored["operation"].steps[0].status == success
+    assert stored["operation"].steps[0].statusUpdateComplete is True
+    send.assert_not_awaited()
+
+
+@pytest.mark.parametrize("persisted_pipeline", [RequestAction.Upgrade], indirect=True)
+async def test_single_step_upgrade_legacy_intermediate_status_is_not_complete(persisted_pipeline):
+    updater, stored, message, send, (in_progress, _, _) = persisted_pipeline
+    stored["operation"].steps = stored["operation"].steps[:1]
+
+    result = await updater.update_status_in_database(message(in_progress, execution_id=None))
+
+    assert result is True
+    assert stored["operation"].steps[0].status == in_progress
+    assert stored["operation"].steps[0].statusUpdateComplete is False
+    send.assert_not_awaited()
