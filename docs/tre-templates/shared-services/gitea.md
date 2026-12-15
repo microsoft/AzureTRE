@@ -77,10 +77,13 @@ If a Gitea shared service ran an earlier version, do these steps after the upgra
 
 ## Upgrading to version 2.0.0
 
-After preparing the backups below, use a [force version update](../../tre-admins/upgrading-resources.md#force-version-update) to upgrade an existing service to this major bundle version.
+This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default. Plan a maintenance window.
 
-This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default.
-Plan a maintenance window and back up the MySQL database, Gitea configuration, and repository storage together before upgrading. Gitea migrates the database on startup. To roll back after migration, restore the pre-upgrade backups before starting the old image.
+1. Stop the Gitea web app so it cannot write to MySQL or the file share during backup.
+2. While the app is stopped, back up MySQL and the entire `gitea-data` file share, including configuration, repositories, and Git LFS objects. Keep both backups as a set for rollback.
+3. Use a [force version update](../../tre-admins/upgrading-resources.md#force-version-update) to upgrade the service, then start the web app if it remains stopped.
+
+Gitea migrates the database on startup. To roll back after migration, stop the web app and restore both pre-upgrade backups before starting the old image.
 
 New databases use `utf8mb4` with `utf8mb4_bin`. Existing databases retain their settings during the Terraform upgrade.
 If the upgraded MySQL instance reports inconsistent collations, for example when listing branches with emoji in their names or commit messages, pause user and automation writes.

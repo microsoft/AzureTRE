@@ -58,6 +58,7 @@ resource "azurerm_linux_web_app" "gitea" {
     GITEA__service__ALLOW_ONLY_EXTERNAL_REGISTRATION = true
     GITEA__service__SHOW_REGISTRATION_BUTTON         = false
     GITEA__database__SSL_MODE                        = "true"
+    GITEA__database__CHARSET_COLLATION               = "utf8mb4_bin"
     GITEA__database__DB_TYPE                         = "mysql"
     GITEA__database__HOST                            = azurerm_mysql_flexible_server.gitea.fqdn
     GITEA__database__NAME                            = azurerm_mysql_flexible_database.gitea.name
