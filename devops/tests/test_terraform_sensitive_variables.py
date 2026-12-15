@@ -5,14 +5,73 @@ import unittest
 from pathlib import Path
 
 
-VARIABLE_START = re.compile(r'^\s*variable\s+"([^"]+)"\s*\{', re.MULTILINE)
-SENSITIVE_TRUE = re.compile(r"^\s*sensitive\s*=\s*true\s*$")
 SECRET_NAME = re.compile(r"(?:password|secret)", re.IGNORECASE)
+VARIABLE_KEYWORD = re.compile(r"\bvariable\b")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+SENSITIVE_TRUE = re.compile(r"^\s*sensitive\s*=\s*true\s*$")
 HEREDOC_START = re.compile(r"<<-?\s*([A-Za-z_][A-Za-z0-9_-]*)")
 
 
+def _consume_quoted_template(source: str, start: int) -> int:
+    """Return the position after a quoted HCL template, including interpolations."""
+    index = start + 1
+    while index < len(source):
+        if source[index] == "\\":
+            index += 2
+        elif source.startswith("$" + "{", index):
+            index = _consume_interpolation(source, index + 2)
+        elif source.startswith("$" + "$" + "{", index) or source.startswith("%" * 2 + "{", index):
+            index += 3
+        elif source[index] == '"':
+            return index + 1
+        else:
+            index += 1
+    return index
+
+
+def _consume_interpolation(source: str, start: int) -> int:
+    """Return the position after a template interpolation expression."""
+    depth = 1
+    index = start
+    while index < len(source):
+        if source[index] == '"':
+            index = _consume_quoted_template(source, index)
+        elif source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            index = len(source) if end == -1 else end + 2
+        elif source[index] == "#" or source.startswith("//", index):
+            newline = source.find("\n", index)
+            index = len(source) if newline == -1 else newline
+        elif source[index] == "{":
+            depth += 1
+            index += 1
+        elif source[index] == "}":
+            depth -= 1
+            index += 1
+            if depth == 0:
+                return index
+        else:
+            index += 1
+    return index
+
+
+def _consume_heredoc(source: str, start: int) -> int | None:
+    """Return the position after a heredoc, or None if this is not a heredoc."""
+    match = HEREDOC_START.match(source, start)
+    if not match:
+        return None
+    newline = source.find("\n", match.end())
+    if newline == -1:
+        return len(source)
+    terminator = re.search(
+        rf"(?m)^[ \t]*{re.escape(match.group(1))}[ \t]*\r?$",
+        source[newline + 1 :],
+    )
+    return None if not terminator else newline + 1 + terminator.end()
+
+
 def _mask_hcl_comments_and_strings(source: str) -> str:
-    """Replace HCL comments and string contents with spaces, preserving newlines."""
+    """Blank comments and strings while preserving newlines and HCL structure."""
     masked = list(source)
 
     def blank(start: int, end: int) -> None:
@@ -23,54 +82,87 @@ def _mask_hcl_comments_and_strings(source: str) -> str:
     index = 0
     while index < len(source):
         if source[index] == '"':
-            start = index
-            index += 1
-            escaped = False
-            while index < len(source):
-                char = source[index]
-                if escaped:
-                    escaped = False
-                elif char == "\\":
-                    escaped = True
-                elif char == '"':
-                    index += 1
-                    break
-                index += 1
-            blank(start, index)
+            end = _consume_quoted_template(source, index)
+            blank(index, end)
+            index = end
         elif source[index] == "#" or source.startswith("//", index):
-            start = index
             newline = source.find("\n", index)
-            index = len(source) if newline == -1 else newline
-            blank(start, index)
+            end = len(source) if newline == -1 else newline
+            blank(index, end)
+            index = end
         elif source.startswith("/*", index):
-            start = index
-            end = source.find("*/", index + 2)
-            index = len(source) if end == -1 else end + 2
-            blank(start, index)
+            close = source.find("*/", index + 2)
+            end = len(source) if close == -1 else close + 2
+            blank(index, end)
+            index = end
         elif source.startswith("<<", index):
-            match = HEREDOC_START.match(source, index)
-            if match:
-                header_end = source.find("\n", match.end())
-                if header_end != -1:
-                    delimiter = match.group(1)
-                    terminator = re.search(
-                        rf"(?m)^[ \t]*{re.escape(delimiter)}[ \t]*\r?$",
-                        source[header_end + 1 :],
-                    )
-                    if terminator:
-                        start = index
-                        index = header_end + 1 + terminator.end()
-                        blank(start, index)
-                    else:
-                        index = match.end()
-                else:
-                    index = match.end()
-            else:
+            end = _consume_heredoc(source, index)
+            if end is None:
                 index += 1
+            else:
+                blank(index, end)
+                index = end
         else:
             index += 1
-
     return "".join(masked)
+
+
+def _skip_trivia(source: str, index: int) -> int:
+    """Skip whitespace and HCL comments between parts of a block header."""
+    while index < len(source):
+        if source[index].isspace():
+            index += 1
+        elif source.startswith("/*", index):
+            close = source.find("*/", index + 2)
+            if close == -1:
+                return len(source)
+            index = close + 2
+        elif source[index] == "#" or source.startswith("//", index):
+            newline = source.find("\n", index)
+            if newline == -1:
+                return len(source)
+            index = newline + 1
+        else:
+            break
+    return index
+
+
+def _variable_headers(source: str, active_source: str):
+    """Yield (name, opening brace) for top-level variable blocks."""
+    for match in VARIABLE_KEYWORD.finditer(active_source):
+        keyword_start = match.start()
+        if active_source[:keyword_start].count("{") != active_source[:keyword_start].count("}"):
+            continue
+
+        index = _skip_trivia(source, match.end())
+        if index >= len(source):
+            continue
+        if source[index] == '"':
+            label_start = index + 1
+            index = label_start
+            escaped = False
+            while index < len(source):
+                if escaped:
+                    escaped = False
+                elif source[index] == "\\":
+                    escaped = True
+                elif source[index] == '"':
+                    break
+                index += 1
+            if index >= len(source):
+                continue
+            name = source[label_start:index]
+            index += 1
+        else:
+            label = IDENTIFIER.match(source, index)
+            if not label:
+                continue
+            name = label.group(0)
+            index = label.end()
+
+        index = _skip_trivia(source, index)
+        if index < len(source) and source[index] == "{" and active_source[index] == "{":
+            yield name, index
 
 
 def _block_end(active_source: str, opening_brace: int) -> int:
@@ -83,7 +175,6 @@ def _block_end(active_source: str, opening_brace: int) -> int:
             depth -= 1
             if depth == 0:
                 return index
-
     raise ValueError("Unclosed Terraform block")
 
 
@@ -100,23 +191,13 @@ def _has_top_level_sensitive_true(body: str) -> bool:
 def _sensitive_variable_errors(source: str, path: Path) -> list[str]:
     errors = []
     active_source = _mask_hcl_comments_and_strings(source)
-    for match in VARIABLE_START.finditer(source):
-        keyword_start = match.start() + match.group(0).find("variable")
-        if active_source[keyword_start : keyword_start + len("variable")] != "variable":
-            continue
-
-        name = match.group(1)
+    for name, opening_brace in _variable_headers(source, active_source):
         if not SECRET_NAME.search(name):
-            continue
-
-        opening_brace = source.find("{", match.start(), match.end())
-        if active_source[opening_brace] != "{":
             continue
         closing_brace = _block_end(active_source, opening_brace)
         body = source[opening_brace + 1 : closing_brace]
         if not _has_top_level_sensitive_true(body):
             errors.append(f"{path}: variable {name!r} must set sensitive = true")
-
     return errors
 
 
@@ -126,11 +207,15 @@ def _terraform_files(repository_root: Path):
 
 
 class TerraformSensitiveVariablesTests(unittest.TestCase):
-    def test_secret_variable_without_sensitive_is_reported(self):
-        source = 'variable "api_client_secret" {\n  type = string\n}\n'
+    def assert_secret_variable_is_reported(self, source: str):
         self.assertEqual(
             _sensitive_variable_errors(source, Path("example.tf")),
             ["example.tf: variable 'api_client_secret' must set sensitive = true"],
+        )
+
+    def test_secret_variable_without_sensitive_is_reported(self):
+        self.assert_secret_variable_is_reported(
+            'variable "api_client_secret" {\n  type = string\n}\n'
         )
 
     def test_secret_variable_after_another_declaration_is_checked(self):
@@ -138,10 +223,31 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
             'variable "region" {\n  type = string\n}\n'
             'variable "api_client_secret" {\n  type = string\n}\n'
         )
-        self.assertEqual(
-            _sensitive_variable_errors(source, Path("example.tf")),
-            ["example.tf: variable 'api_client_secret' must set sensitive = true"],
+        self.assert_secret_variable_is_reported(source)
+
+    def test_unquoted_secret_variable_label_is_checked(self):
+        self.assert_secret_variable_is_reported(
+            "variable api_client_secret {\n  type = string\n}\n"
         )
+
+    def test_comments_between_header_parts_are_skipped(self):
+        source = (
+            '/* leading comment */ variable /* before label */ '
+            '"api_client_secret" /* before brace */ {\n  type = string\n}\n'
+        )
+        self.assert_secret_variable_is_reported(source)
+
+    def test_comment_before_variable_keyword_is_skipped(self):
+        self.assert_secret_variable_is_reported(
+            '/* header note */\nvariable "api_client_secret" {\n  type = string\n}\n'
+        )
+
+    def test_nested_strings_in_interpolation_do_not_hide_later_variables(self):
+        source = (
+            'locals { text = "\x24{join(\"/*\", [\"a\", \"b\"])}" }\n'
+            'variable "api_client_secret" {\n  type = string\n}\n'
+        )
+        self.assert_secret_variable_is_reported(source)
 
     def test_commented_out_sensitive_setting_is_reported(self):
         source = (
@@ -149,16 +255,11 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
             '  /*\n  sensitive = true\n  */\n'
             '}\n'
         )
-        self.assertEqual(
-            _sensitive_variable_errors(source, Path("example.tf")),
-            ["example.tf: variable 'api_client_secret' must set sensitive = true"],
-        )
+        self.assert_secret_variable_is_reported(source)
 
     def test_sensitive_text_in_a_string_is_not_a_setting(self):
-        source = 'variable "api_client_secret" {\n  description = "sensitive = true"\n}\n'
-        self.assertEqual(
-            _sensitive_variable_errors(source, Path("example.tf")),
-            ["example.tf: variable 'api_client_secret' must set sensitive = true"],
+        self.assert_secret_variable_is_reported(
+            'variable "api_client_secret" {\n  description = "sensitive = true"\n}\n'
         )
 
     def test_sensitive_secret_variable_passes(self):
