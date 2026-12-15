@@ -294,5 +294,7 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
             )
         self.assertFalse(errors, "\n".join(errors))
 
+
+
 if __name__ == "__main__":
     unittest.main()
