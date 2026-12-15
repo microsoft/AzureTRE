@@ -79,9 +79,9 @@ def _mask_hcl_comments_and_strings(source: str) -> str:
     """Blank comments and strings while preserving newlines and HCL structure."""
     masked = list(source)
 
-    def blank(start: int, end: int) -> None:
+    def blank(start: int, end: int, preserve_newlines: bool = True) -> None:
         for position in range(start, end):
-            if masked[position] not in "\r\n":
+            if not preserve_newlines or masked[position] not in "\r\n":
                 masked[position] = " "
 
     index = 0
@@ -98,7 +98,7 @@ def _mask_hcl_comments_and_strings(source: str) -> str:
         elif source.startswith("/*", index):
             close = source.find("*/", index + 2)
             end = len(source) if close == -1 else close + 2
-            blank(index, end)
+            blank(index, end, preserve_newlines=False)
             index = end
         elif source.startswith("<<", index):
             end = _consume_heredoc(source, index)
@@ -276,6 +276,15 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
         )
         self.assert_secret_variable_is_reported(source)
 
+    def test_block_comment_cannot_split_sensitive_true_expression(self):
+        source = (
+            'variable "api_client_secret" {\n'
+            '  sensitive = true /* note\n'
+            '*/ == false\n'
+            '}\n'
+        )
+        self.assert_secret_variable_is_reported(source)
+
     def test_sensitive_text_in_a_string_is_not_a_setting(self):
         self.assert_secret_variable_is_reported(
             'variable "api_client_secret" {\n  description = "sensitive = true"\n}\n'
@@ -293,7 +302,6 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
                 _sensitive_variable_errors(terraform_file.read_text(encoding="utf-8"), terraform_file)
             )
         self.assertFalse(errors, "\n".join(errors))
-
 
 
 if __name__ == "__main__":
