@@ -4,7 +4,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 SECRET_NAME = re.compile(r"(?:password|secret)", re.IGNORECASE)
 VARIABLE_KEYWORD = re.compile(r"\bvariable\b")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
@@ -18,10 +17,10 @@ def _consume_quoted_template(source: str, start: int) -> int:
     while index < len(source):
         if source[index] == "\\":
             index += 2
-        elif source.startswith("$" + "{", index) or source.startswith("%" + "{", index):
-            index = _consume_interpolation(source, index + 2)
         elif source.startswith("$" + "$" + "{", index) or source.startswith("%" * 2 + "{", index):
             index += 3
+        elif source.startswith("$" + "{", index) or source.startswith("%" + "{", index):
+            index = _consume_interpolation(source, index + 2)
         elif source[index] == '"':
             return index + 1
         else:
@@ -34,7 +33,13 @@ def _consume_interpolation(source: str, start: int) -> int:
     depth = 1
     index = start
     while index < len(source):
-        if source[index] == '"':
+        if source.startswith("<<", index):
+            heredoc_end = _consume_heredoc(source, index)
+            if heredoc_end is None:
+                index += 2
+            else:
+                index = heredoc_end
+        elif source[index] == '"':
             index = _consume_quoted_template(source, index)
         elif source.startswith("/*", index):
             end = source.find("*/", index + 2)
@@ -256,6 +261,12 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
         )
         self.assert_secret_variable_is_reported(source)
 
+    def test_heredoc_comment_text_in_interpolation_does_not_hide_later_variables(self):
+        source = (
+            'locals { text = "\x24{join(<<EOT\n/*\nEOT\n, ["a", "b"])}" }\n'
+            'variable "api_client_secret" {\n  type = string\n}\n'
+        )
+        self.assert_secret_variable_is_reported(source)
 
     def test_commented_out_sensitive_setting_is_reported(self):
         source = (
@@ -282,7 +293,6 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
                 _sensitive_variable_errors(terraform_file.read_text(encoding="utf-8"), terraform_file)
             )
         self.assertFalse(errors, "\n".join(errors))
-
 
 if __name__ == "__main__":
     unittest.main()
