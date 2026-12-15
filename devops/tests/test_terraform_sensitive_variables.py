@@ -18,7 +18,7 @@ def _consume_quoted_template(source: str, start: int) -> int:
     while index < len(source):
         if source[index] == "\\":
             index += 2
-        elif source.startswith("$" + "{", index):
+        elif source.startswith("$" + "{", index) or source.startswith("%" + "{", index):
             index = _consume_interpolation(source, index + 2)
         elif source.startswith("$" + "$" + "{", index) or source.startswith("%" * 2 + "{", index):
             index += 3
@@ -248,6 +248,14 @@ class TerraformSensitiveVariablesTests(unittest.TestCase):
             'variable "api_client_secret" {\n  type = string\n}\n'
         )
         self.assert_secret_variable_is_reported(source)
+
+    def test_nested_strings_in_template_directives_do_not_hide_later_variables(self):
+        source = (
+            'locals { text = "%{ if startswith("/*", "/") }yes%{ endif }" }\n'
+            'variable "api_client_secret" {\n  type = string\n}\n'
+        )
+        self.assert_secret_variable_is_reported(source)
+
 
     def test_commented_out_sensitive_setting_is_reported(self):
         source = (
