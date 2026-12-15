@@ -83,7 +83,9 @@ If you want to delete such a service:
 1. Delete the storage account `stgsvc<id>` in the workspace resource group. This deletes the Gitea data on the share.
 2. Delete the workspace service again. Terraform removes the share from its state, because the account does not exist.
 
-## Upgrading to version 2.0.2
+## Upgrading to version 3.0.0
+
+After preparing the backups below, use a [force version update](../../tre-admins/upgrading-resources.md#force-version-update) to upgrade an existing service to this major bundle version.
 
 This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default.
 Plan a maintenance window and back up the MySQL database, Gitea configuration, and repository storage together before upgrading. Gitea migrates the database on startup. To roll back after migration, restore the pre-upgrade backups before starting the old image.

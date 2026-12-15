@@ -75,7 +75,9 @@ If a Gitea shared service ran an earlier version, do these steps after the upgra
     az keyvault secret set --name gitea-<TRE_ID>-admin-token --vault-name kv-<TRE_ID> --value <sha1 value from the response>
     ```
 
-## Upgrading to version 1.2.7
+## Upgrading to version 2.0.0
+
+After preparing the backups below, use a [force version update](../../tre-admins/upgrading-resources.md#force-version-update) to upgrade an existing service to this major bundle version.
 
 This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default.
 Plan a maintenance window and back up the MySQL database, Gitea configuration, and repository storage together before upgrading. Gitea migrates the database on startup. To roll back after migration, restore the pre-upgrade backups before starting the old image.
