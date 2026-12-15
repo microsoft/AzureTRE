@@ -42,7 +42,6 @@ resource "azurerm_linux_web_app" "gitea" {
     GITEA__lfs__PATH                     = "/data/lfs"
     GITEA__lfs__STORAGE_TYPE             = "local"
     GITEA__log_0x2E_console__COLORIZE    = "false" # Azure monitor doens't show colors, so this is easier to read.
-    GITEA__picture__DISABLE_GRAVATAR     = "true"  # external avaters are not available due to network restrictions
     GITEA__security__INSTALL_LOCK        = true
     GITEA__service__DISABLE_REGISTRATION = true
 

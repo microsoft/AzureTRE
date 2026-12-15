@@ -66,9 +66,26 @@ If a Gitea shared service ran an earlier version, do these steps after the upgra
 3. If you changed the password, `gitea_migrate_repo.sh` cannot make a new access token, because it signs in with the old password from the Key Vault:
     - Do not set the Key Vault secret `gitea-<TRE_ID>-admin-token` to `null`.
     - Do not write the new password to `gitea-<TRE_ID>-administrator-password`. The next update of the service writes the old value back.
-    - To replace the token, make it with the new password on the jumpbox, and store it in the Key Vault. `curl` asks for the password:
+    - To replace the token, make it with the new password on the jumpbox, and store the returned token in Key Vault only if the request succeeds. `curl` asks for the password:
 
     ```bash
-    curl -X POST -H "Content-Type: application/json" -u giteaadmin -d '{"name": "giteaadmin-<date>"}' https://gitea-<TRE_ID>.azurewebsites.net/api/v1/users/giteaadmin/tokens
+    curl --fail --show-error -X POST -H "Content-Type: application/json" -u giteaadmin \
+      -d '{"name": "giteaadmin-<date>", "scopes": ["write:repository", "write:user"]}' \
+      https://gitea-<TRE_ID>.azurewebsites.net/api/v1/users/giteaadmin/tokens
     az keyvault secret set --name gitea-<TRE_ID>-admin-token --vault-name kv-<TRE_ID> --value <sha1 value from the response>
     ```
+
+## Upgrading to version 1.2.7
+
+This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default.
+Plan a maintenance window and back up the MySQL database, Gitea configuration, and repository storage together before upgrading. Gitea migrates the database on startup. To roll back after migration, restore the pre-upgrade backups before starting the old image.
+
+New databases use `utf8mb4` with `utf8mb4_bin`. Existing databases retain their settings during the Terraform upgrade.
+If the upgraded MySQL instance reports inconsistent collations, for example when listing branches with emoji in their names or commit messages, pause user and automation writes.
+Run the following inside the upgraded Gitea application container with its active configuration and database credentials.
+
+```bash
+su-exec git gitea --config /data/gitea/conf/app.ini doctor convert
+```
+
+Check that branch listing works before resuming writes. If a branch pushed before the conversion is missing from the UI, push it again.

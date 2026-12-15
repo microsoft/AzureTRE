@@ -53,7 +53,6 @@ resource "azurerm_linux_web_app" "gitea" {
     GITEA__log_0x2E_console__COLORIZE                = "false" # Azure monitor doens't show colors, so this is easier to read.
     GITEA__openid__ENABLE_OPENID_SIGNIN              = "true"
     GITEA__openid__ENABLE_OPENID_SIGNUP              = "false"
-    GITEA__picture__DISABLE_GRAVATAR                 = "true" # external avaters are not available due to network restrictions
     GITEA__security__INSTALL_LOCK                    = true
     GITEA__service__DISABLE_REGISTRATION             = false
     GITEA__service__ALLOW_ONLY_EXTERNAL_REGISTRATION = true

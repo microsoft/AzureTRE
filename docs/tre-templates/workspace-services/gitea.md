@@ -82,3 +82,20 @@ If you want to delete such a service:
 
 1. Delete the storage account `stgsvc<id>` in the workspace resource group. This deletes the Gitea data on the share.
 2. Delete the workspace service again. Terraform removes the share from its state, because the account does not exist.
+
+## Upgrading to version 2.0.2
+
+This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default.
+Plan a maintenance window and back up the MySQL database, Gitea configuration, and repository storage together before upgrading. Gitea migrates the database on startup. To roll back after migration, restore the pre-upgrade backups before starting the old image.
+
+If upgrading from before 2.0.0, first follow [Repositories on the file share](#repositories-on-the-file-share) to preserve repositories and wikis on the container disk.
+
+New databases use `utf8mb4` with `utf8mb4_bin`. Existing databases retain their settings during the Terraform upgrade.
+If the upgraded MySQL instance reports inconsistent collations, for example when listing branches with emoji in their names or commit messages, pause user and automation writes.
+Run the following inside the upgraded Gitea application container with its active configuration and database credentials.
+
+```bash
+su-exec git gitea --config /data/gitea/conf/app.ini doctor convert
+```
+
+Check that branch listing works before resuming writes. If a branch pushed before the conversion is missing from the UI, push it again.
