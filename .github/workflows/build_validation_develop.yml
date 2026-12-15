@@ -130,6 +130,7 @@ jobs:
               - 'core/terraform/storage.tf'
               - 'templates/**/*.tf'
               - 'templates/**/*.sh'
+              - 'devops/tests/test_terraform_sensitive_variables.py'
 
             terraform_core:
               - core/**/terraform/**/*.tf
@@ -175,7 +176,8 @@ jobs:
         if: ${{ steps.filter.outputs.template_files == 'true' && steps.filter.outputs.ci_cleanup != 'true' }}
         run: |
           python3 -m unittest -v devops/tests/test_core_storage_network.py \
-            devops/tests/test_storage_network_rules.py devops/tests/test_template_scripts.py
+            devops/tests/test_storage_network_rules.py devops/tests/test_template_scripts.py \
+            devops/tests/test_terraform_sensitive_variables.py
 
       - name: Test core outputs in the development-container base
         if: ${{ steps.filter.outputs.ci_cleanup == 'true' }}
