@@ -52,18 +52,23 @@ fi
 subscription_id=$(az account show --query "id" --output tsv)
 storage_account_id="/subscriptions/${subscription_id}/resourceGroups/${vault_resource_group}/providers/Microsoft.Storage/storageAccounts/stgws${short_workspace_id}"
 
-# The names of the vault and the storage account have only the last four characters of the
-# workspace ID. So the resources of another workspace can have these names. Stop without a
-# change if the tre_workspace_id tag of a resource names another workspace. A resource
-# without this tag also stops the script, because its owner is not known. Terraform does not
-# update the tags, so a resource from an earlier version can have no tag. The operator adds it.
-# The first argument names the resource in the messages. The other arguments are the
-# command that shows the resource.
-assert_workspace_owns() {
+# Azure CLI prefixes an ARM error with its code. A 404 or the words "could not be found"
+# can also mean an unsupported API version. Do not match text inside the error message.
+resource_is_missing() {
+  local pattern='^(ERROR:[[:blank:]]*)?\((ResourceNotFound|ResourceGroupNotFound)\)([[:space:]]|$)'
+  [[ "$1" =~ $pattern ]]
+}
+
+# The group, vault and account names use only the last four characters of the workspace ID.
+# Return 1 only for confirmed absence. Abort on an unknown result or unverifiable ownership.
+owned_resource_exists() {
   local resource=$1 owner
   shift
-  if ! owner=$("$@" --query "tags.tre_workspace_id" --output tsv); then
-    echo "Error: failed to read the tags of ${resource}. Aborting so the uninstall can be retried." >&2
+  if ! owner=$("$@" --query "tags.tre_workspace_id" --output tsv --only-show-errors 2>&1); then
+    if resource_is_missing "${owner}"; then
+      return 1
+    fi
+    echo "Error: failed to read the tags of ${resource}: ${owner}. Aborting so the uninstall can be retried." >&2
     exit 1
   fi
   if [ -z "${owner}" ]; then
@@ -76,46 +81,28 @@ assert_workspace_owns() {
   fi
 }
 
-# Remove any Azure Backup lock on the workspace storage account. Only locks scoped
-# directly to the account are removed; the scope match is case-insensitive because
-# Azure lower-cases segments of the lock id.
-remove_backup_locks() {
-  local storage_account_id_lower lock_ids lock_id
-  storage_account_id_lower=$(echo "${storage_account_id}" | tr '[:upper:]' '[:lower:]')
-  if ! lock_ids=$(az lock list --resource "${storage_account_id}" --query "[].id" --output tsv); then
+storage_account_exists() {
+  owned_resource_exists "Storage account stgws${short_workspace_id}" az resource show --ids "${storage_account_id}"
+}
+
+# Azure can return locks at other scopes. Match the level and complete account-level backup lock ID.
+# Leave operator locks in place and let Azure refuse any deletion they prevent.
+remove_backup_lock() {
+  local backup_lock_id="${storage_account_id}/providers/Microsoft.Authorization/locks/AzureBackupProtectionLock"
+  local lock_ids lock_id
+  if ! lock_ids=$(az lock list --resource "${storage_account_id}" --query "[?level=='CanNotDelete'].id" --output tsv); then
     echo "Error: failed to list resource locks on the workspace storage account. Aborting so the uninstall can be retried." >&2
     exit 1
   fi
   while IFS= read -r lock_id; do
-    [ -z "${lock_id}" ] && continue
-    case "$(echo "${lock_id}" | tr '[:upper:]' '[:lower:]')" in
-      "${storage_account_id_lower}/"*)
-        echo "Deleting resource lock ${lock_id}..."
-        if ! az lock delete --ids "${lock_id}" --output none 2>/dev/null; then
-          # Only fatal if the lock still exists (ignore a delete/list race).
-          if az lock show --ids "${lock_id}" --output none 2>/dev/null; then
-            echo "Error: could not delete lock ${lock_id}. Aborting so the uninstall can be retried." >&2
-            exit 1
-          fi
-        fi
-        ;;
-    esac
+    if [ "${lock_id,,}" == "${backup_lock_id,,}" ]; then
+      echo "Deleting resource lock ${lock_id}..."
+      if ! az lock delete --ids "${lock_id}" --output none; then
+        echo "Error: could not delete lock ${lock_id}. Aborting so the uninstall can be retried." >&2
+        exit 1
+      fi
+    fi
   done <<< "${lock_ids}"
-}
-
-# Return 0 if the workspace storage account exists and 1 if Azure does not find it.
-# Stop if the tre_workspace_id tag of the account does not name this workspace.
-storage_account_exists() {
-  local account_error
-  if account_error="$(az resource show --ids "${storage_account_id}" --output none 2>&1)"; then
-    assert_workspace_owns "Storage account stgws${short_workspace_id}" az resource show --ids "${storage_account_id}"
-    return 0
-  fi
-  if echo "${account_error}" | grep -qiE "ResourceNotFound|ResourceGroupNotFound|was not found|could not be found"; then
-    return 1
-  fi
-  echo "Error querying the workspace storage account: ${account_error}" >&2
-  exit 1
 }
 
 # Soft delete keeps deleted file share backup data as share snapshots, and Azure Backup keeps
@@ -139,50 +126,31 @@ delete_leased_shares() {
   done
 }
 
-# The answers of Azure that show that the vault does not exist.
-vault_not_found_pattern="ResourceNotFound|ResourceGroupNotFound|was not found|could not be found|does not exist"
-
 # Return 0 only if Azure answers that it does not find the vault. Return 1 if the vault exists,
 # and also if the read fails for another reason, because such a failure does not show that the
 # vault is gone. The error of the last read stays in vault_show_error.
 vault_is_gone() {
-  if vault_show_error="$(az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}" --output none 2>&1)"; then
+  if vault_show_error="$(az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}" --output none --only-show-errors 2>&1)"; then
     vault_show_error=""
     return 1
   fi
-  echo "${vault_show_error}" | grep -qiE "${vault_not_found_pattern}"
+  resource_is_missing "${vault_show_error}"
 }
 
-# If the vault no longer exists, there are no backup items to stop. Only a genuine
-# 'not found' response is treated as "no vault" - any other error (for example
-# a permissions or throttling problem) must fail the script so we do not silently skip
-# the cleanup and leave the workspace stuck in a 'Deleting' state.
-if vault_show_error="$(az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}" --output none 2>&1)"; then
-  echo "Recovery Services Vault ${vault_name} found in resource group ${vault_resource_group}."
-  assert_workspace_owns "Recovery Services Vault ${vault_name}" az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}"
-  # The steps below delete the locks of the storage account. So read the owner of the account here,
-  # before the first change. The function stops the script for an account of another workspace
-  # and for an account without the tag. A missing account passes this check.
-  storage_account_exists || true
-elif echo "${vault_show_error}" | grep -qiE "${vault_not_found_pattern}"; then
-  echo "Recovery Services Vault ${vault_name} was not found - no backup items to stop."
-  # An earlier delete can have deleted the vault and then failed on a leased share snapshot.
-  if [ "${DELETE_BACKUPS}" == "true" ] && storage_account_exists; then
-    remove_backup_locks
-    delete_leased_shares
-  fi
+# Porter runs Terraform destroy after this script succeeds. Verify the group and account
+# even if the vault is gone, as Terraform can still manage both resources after a failed delete.
+if ! owned_resource_exists "Resource group ${vault_resource_group}" az group show --name "${vault_resource_group}"; then
+  echo "Workspace resource group ${vault_resource_group} was not found - no backup resources to remove."
   exit 0
-else
-  echo "Error querying Recovery Services Vault ${vault_name}: ${vault_show_error}" >&2
-  exit 1
 fi
-
-if [ "${DELETE_BACKUPS}" == "true" ]; then
-  delete_backup_data="true"
-  echo "delete_backups_on_uninstall is enabled - protection will be stopped, backups deleted and the vault removed."
+account_present=true
+storage_account_exists || account_present=false
+vault_present=true
+if owned_resource_exists "Recovery Services Vault ${vault_name}" az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}"; then
+  echo "Recovery Services Vault ${vault_name} found in resource group ${vault_resource_group}."
 else
-  delete_backup_data="false"
-  echo "delete_backups_on_uninstall is disabled - protection will be stopped but the recovery points and vault retained."
+  vault_present=false
+  echo "Recovery Services Vault ${vault_name} was not found - no backup items to stop."
 fi
 
 backup_management_types=(AzureStorage AzureIaasVM)
@@ -219,15 +187,34 @@ stop_protection() {
   done <<< "${items}"
 }
 
-for bmt in "${backup_management_types[@]}"; do
-  stop_protection "${bmt}"
-done
-
-remove_backup_locks
-
-for bmt in "${backup_management_types[@]}"; do
-  stop_protection "${bmt}"
-done
+if [ "${vault_present}" == "true" ]; then
+  if [ "${DELETE_BACKUPS}" == "true" ]; then
+    delete_backup_data="true"
+    echo "Stopping protection and deleting the backup data and vault."
+  else
+    delete_backup_data="false"
+    echo "Stopping protection and retaining the recovery points and vault."
+  fi
+  for bmt in "${backup_management_types[@]}"; do
+    stop_protection "${bmt}"
+  done
+  # Keep the lock that protects snapshots on a retained account.
+  if [ "${DELETE_BACKUPS}" == "true" ] && storage_account_exists; then
+    remove_backup_lock
+  fi
+  for bmt in "${backup_management_types[@]}"; do
+    stop_protection "${bmt}"
+  done
+elif [ "${account_present}" == "true" ]; then
+  # An earlier delete can have removed the vault and then failed on a leased share snapshot.
+  if [ "${DELETE_BACKUPS}" == "true" ]; then
+    remove_backup_lock
+    delete_leased_shares
+  else
+    echo "Without a vault, Terraform will destroy any workspace storage it still manages."
+  fi
+  exit 0
+fi
 
 pushd terraform > /dev/null
 
@@ -241,12 +228,13 @@ terraform init -input=false -backend=true -reconfigure \
 # so a delete of the share fails with DeleteShareWhenSnapshotLeased. A destroy of the
 # network rules opens the account to all networks. With customer-managed keys the account
 # also needs its key, the identity and the role of that identity on the key store.
+lock_wait="terraform_data.wait_for_backup_cleanup[0]"
 retained_storage=(
   "azurerm_storage_account.stg"
   "azapi_resource.shared_storage"
   "azurerm_storage_container.stgcontainer"
   "azurerm_storage_account_network_rules.stgrules"
-  "terraform_data.wait_for_backup_cleanup[0]"
+  "${lock_wait}"
   "azurerm_user_assigned_identity.encryption_identity[0]"
   "azurerm_role_assignment.kv_encryption_key_user[0]"
   "azurerm_key_vault_key.encryption_key[0]"
@@ -264,14 +252,19 @@ remove_from_state() {
   local state resource
   state="$(terraform state list)"
   for resource in "$@"; do
-    if echo "${state}" | grep -qxF "${resource}"; then
+    if grep -qxF "${resource}" <<< "${state}"; then
       echo "Removing ${resource} from the Terraform state..."
       terraform state rm "${resource}"
     fi
   done
 }
 
-if [ "${DELETE_BACKUPS}" == "true" ]; then
+if [ "${vault_present}" != "true" ]; then
+  # Both the vault and account are gone. The destroy provisioner would still list
+  # locks on the missing account, which can fail with ResourceNotFound.
+  remove_from_state "${lock_wait}"
+  popd > /dev/null
+elif [ "${DELETE_BACKUPS}" == "true" ]; then
   # Unregister the backup containers and delete the vault (retried because the
   # unregister can briefly return CloudInternalError), then let Terraform destroy the
   # rest of the workspace including its resource group.
@@ -305,6 +298,8 @@ if [ "${DELETE_BACKUPS}" == "true" ]; then
   fi
   if storage_account_exists; then
     delete_leased_shares
+  else
+    backup_resources+=("${lock_wait}")
   fi
   remove_from_state "${backup_resources[@]}"
   popd > /dev/null

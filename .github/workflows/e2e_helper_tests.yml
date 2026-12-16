@@ -9,6 +9,12 @@ on:  # yamllint disable-line rule:truthy
     paths:
       - 'e2e_tests/**'
       - 'templates/**/porter.yaml'
+      # Backup uninstall, encryption and upgrade workflow tests read these files directly.
+      - 'templates/workspaces/base/remove_backup.sh'
+      - 'templates/workspaces/base/terraform/backup/*.tf'
+      - 'templates/workspaces/base/terraform/workspace.tf'
+      - '.github/workflows/deploy_tre_branch.yml'
+      - '.github/workflows/deploy_tre_reusable.yml'
       # test_azure_monitor_contract.py reads these Terraform files.
       - 'core/terraform/azure-monitor/**'
       - 'templates/workspaces/base/terraform/azure-monitor/**'

@@ -20,7 +20,7 @@ from e2e_tests.helpers import get_admin_token
 from e2e_tests.resources.resource import get_resource, post_resource
 from e2e_tests.resources.sql_lifecycle import sql_lifecycle
 from e2e_tests.resources.sql_probe import arm_client
-from e2e_tests.resources.upgrade_seed import require_own_seed
+from e2e_tests.resources.upgrade_seed import report_seed, require_own_seed
 from e2e_tests.test_airlock import create_draft_import_request_with_file, submit_airlock_import_request
 from e2e_tests.test_airlock_migration import (
     LEGACY_ACCOUNTS,
@@ -33,6 +33,7 @@ from e2e_tests.test_airlock_migration import (
 
 LOGGER = logging.getLogger(__name__)
 SEED_NAME = "E2E Airlock upgrade seed"
+SEED_ID_VARIABLE = "AIRLOCK_SEED_WORKSPACE_ID"
 # The core accounts of the legacy Airlock. `enable_legacy_airlock: false` deletes them.
 CORE_LEGACY_ACCOUNTS = ("stalimex", "stalimip", "stalimrej", "stalimblocked", "stalexapp")
 
@@ -89,7 +90,7 @@ async def approve_legacy_import(workspace_path, token, verify):
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.airlock_upgrade_seed
 @pytest.mark.timeout(285 * 60)
-async def test_seed_legacy_airlock_workspace(verify):
+async def test_seed_legacy_airlock_workspace(verify, request):
     require_test_app()
     admin_token = await get_admin_token(verify)
     if await find_seed(admin_token, verify) is not None:
@@ -112,6 +113,7 @@ async def test_seed_legacy_airlock_workspace(verify):
         assert await core_legacy_accounts() == list(CORE_LEGACY_ACCOUNTS)
         assert await legacy_accounts(workspace_id) == dict.fromkeys(LEGACY_ACCOUNTS, "Deny")
         resources.keep(workspace_path)
+        report_seed(request, SEED_ID_VARIABLE, workspace_id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -124,7 +126,7 @@ async def test_upgraded_legacy_workspace_moves_to_v2(verify):
     if seed is None:
         raise ValueError("Run the airlock_upgrade_seed case on the earlier release first")
     # The clean-up of this case deletes the workspace, and another workspace can have the seed name.
-    require_own_seed(seed, admin_token)
+    require_own_seed(seed, admin_token, SEED_ID_VARIABLE)
     workspace_id = seed["id"]
     workspace_path = f"/workspaces/{workspace_id}"
     async with sql_lifecycle(verify, deadline_variable="AIRLOCK_UPGRADE_VALIDATION_DEADLINE") as resources:

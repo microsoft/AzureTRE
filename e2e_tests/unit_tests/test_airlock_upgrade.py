@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -45,6 +46,7 @@ def seed_workspace(workspace_id, name, client_id="app", **fields):
 class UpgradeFlowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.events = []
+        self.request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
         self.version = "2.10.1"
         self.airlock = 1
         self.seeds = []
@@ -53,6 +55,7 @@ class UpgradeFlowTests(unittest.IsolatedAsyncioTestCase):
                 os.environ,
                 AZURE_ENVIRONMENT="AzureCloud",
                 AIRLOCK_UPGRADE_VALIDATION_DEADLINE="",
+                AIRLOCK_SEED_WORKSPACE_ID=WORKSPACE,
                 ARM_SUBSCRIPTION_ID="sub",
             )
         )
@@ -149,24 +152,25 @@ class UpgradeFlowTests(unittest.IsolatedAsyncioTestCase):
         self.seeds = [seed_workspace(WORKSPACE, upgrade.SEED_NAME, **fields)]
 
     async def test_seed_keeps_a_workspace_with_an_approved_legacy_import(self):
-        await upgrade.test_seed_legacy_airlock_workspace(True)
+        await upgrade.test_seed_legacy_airlock_workspace(True, self.request)
         self.assertEqual(self.events, ["legacy-import", "review", "approved", "core-accounts", "accounts-v1"])
         self.assertEqual(
             self.create.await_args.kwargs["properties"], {"enable_airlock": True, "display_name": upgrade.SEED_NAME}
         )
         self.assertEqual(self.create.await_args.kwargs["auth_type"], "Manual")
+        self.assertEqual(self.request.node.user_properties, [("AIRLOCK_SEED_WORKSPACE_ID", WORKSPACE)])
 
     async def test_seed_refuses_a_second_seed(self):
         self.seed()
         with self.assertRaisesRegex(ValueError, "already exists"):
-            await upgrade.test_seed_legacy_airlock_workspace(True)
+            await upgrade.test_seed_legacy_airlock_workspace(True, self.request)
         self.create.assert_not_awaited()
 
     async def test_seed_does_not_start_without_the_time_for_its_clean_up(self):
         # The job gives all its lifecycle cases one deadline. A late seed must not start a workspace install.
         self.enterContext(patch.dict(os.environ, AIRLOCK_UPGRADE_VALIDATION_DEADLINE=str(time.time() + 60 * 60)))
         with self.assertRaisesRegex(TimeoutError, "Insufficient"):
-            await upgrade.test_seed_legacy_airlock_workspace(True)
+            await upgrade.test_seed_legacy_airlock_workspace(True, self.request)
         self.create.assert_not_awaited()
         self.assertEqual(self.events, [])
 
@@ -176,8 +180,9 @@ class UpgradeFlowTests(unittest.IsolatedAsyncioTestCase):
 
         self.enterContext(patch.object(upgrade, "core_legacy_accounts", core_accounts))
         with self.assertRaises(AssertionError):
-            await upgrade.test_seed_legacy_airlock_workspace(True)
+            await upgrade.test_seed_legacy_airlock_workspace(True, self.request)
         self.assertEqual(self.events[-1], "delete-workspace")
+        self.assertEqual(self.request.node.user_properties, [])
 
     async def test_verify_follows_the_documented_order(self):
         self.seed()
@@ -204,7 +209,18 @@ class UpgradeFlowTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "airlock_upgrade_seed"):
             await upgrade.test_upgraded_legacy_workspace_moves_to_v2(True)
 
-    async def test_verify_makes_no_change_to_a_workspace_that_the_test_identity_did_not_create_as_a_seed(self):
+    async def test_verify_requires_the_full_id_from_its_seed_run(self):
+        # Even an identical name, test identity and application cannot identify this run's workspace.
+        self.seed()
+        for expected_id in ("", WORKSPACE[-4:], "99999999" + WORKSPACE[8:]):
+            with self.subTest(expected_id=expected_id), patch.dict(os.environ, AIRLOCK_SEED_WORKSPACE_ID=expected_id):
+                with self.assertRaisesRegex(ValueError, "AIRLOCK_SEED_WORKSPACE_ID"):
+                    await upgrade.test_upgraded_legacy_workspace_moves_to_v2(True)
+                self.owner_token.assert_not_awaited()
+                self.clean_up.assert_not_awaited()
+                self.assertEqual(self.events, [])
+
+    async def test_verify_checks_the_template_application_and_last_user(self):
         # The display name of a workspace is not unique, and the clean-up of the verify case deletes its workspace.
         for name, fields in OTHER_WORKSPACES.items():
             with self.subTest(workspace=name):

@@ -112,7 +112,9 @@ async def cleanup_accepted_create(resource_path, operation_endpoint, client, acc
         await disable_and_delete_resource(f"/api{resource_path}", access_token, verify, allow_failed_disable=True)
 
 
-async def disable_and_delete_resource(endpoint, access_token, verify, *, allow_failed_disable=False):
+async def disable_and_delete_resource(
+    endpoint, access_token, verify, *, allow_failed_disable=False, defer_disable_failure=False
+):
     async with AsyncClient(verify=verify, timeout=TIMEOUT) as client:
         full_endpoint = get_full_endpoint(endpoint)
         auth_headers = get_auth_header(access_token)
@@ -125,7 +127,9 @@ async def disable_and_delete_resource(endpoint, access_token, verify, *, allow_f
         operation_endpoint = response.headers["Location"]
         # The API persists isEnabled=False before provisioning. Failed installs can
         # fail again during disable, but deletion is safe once that operation ends.
-        failure_states = [] if allow_failed_disable else [strings.RESOURCE_STATUS_UPDATING_FAILED]
+        failure_states = (
+            [] if allow_failed_disable or defer_disable_failure else [strings.RESOURCE_STATUS_UPDATING_FAILED]
+        )
         disable_state = await wait_for(patch_done, client, operation_endpoint, access_token, failure_states)
         if disable_state == strings.RESOURCE_STATUS_UPDATING_FAILED:
             response = await client.get(full_endpoint, headers=get_auth_header(access_token), timeout=TIMEOUT)
@@ -149,6 +153,8 @@ async def disable_and_delete_resource(endpoint, access_token, verify, *, allow_f
         operation_endpoint = response.headers["Location"]
 
         await wait_for(delete_done, client, operation_endpoint, access_token, [strings.RESOURCE_STATUS_DELETING_FAILED])
+        if defer_disable_failure and disable_state == strings.RESOURCE_STATUS_UPDATING_FAILED:
+            raise AssertionError(f"The disable operation failed for {resource_id}. Recovery deleted the resource.")
         return resource_id
 
 

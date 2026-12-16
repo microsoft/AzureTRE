@@ -28,37 +28,66 @@ When `enable_backup` is set (the default) the base workspace deploys a Recovery 
 
 | `delete_backups_on_uninstall` | Behaviour on workspace deletion |
 | ----------------------------- | ------------------------------- |
-| `false` (default) | **Retain the backups.** Protection is stopped but the recovery points are kept. The vault, its backup resources and the workspace resource group are removed from the Terraform state, so the **resource group is retained and continues to hold the Recovery Services Vault and its recovery points** after the workspace is deleted. A file share recovery point is a snapshot in the workspace storage account, so the storage account, its share, its container and its network rules are also retained. With customer-managed keys, the encryption key, its identity and the role of that identity on the key store are retained too. |
-| `true` | **Delete the backups.** Protection is stopped with data deletion, the backup containers are unregistered and the Recovery Services Vault (with its recovery points) is deleted. Azure Backup soft delete keeps a lease on the snapshots of the file shares after the vault delete, so the file shares are then deleted with their leased snapshots. This skips the soft delete retention of these snapshots. Terraform then destroys the rest of the workspace, including its resource group, leaving nothing behind. |
+| `false` (default) | **Retain the backups.** If the vault exists, the script stops protection and removes the vault, backup resources, resource group and storage account from Terraform state. File share recovery points depend on snapshots in that account. The entire account stays, including the live share and the `datalake` container, even before the first recovery point. Azure Files backup does not protect the container. |
+| `true` | **Delete the backups.** The script stops protection, deletes backup data, unregisters the containers and deletes the vault. Once Azure confirms the vault is gone, the script deletes the shares with their leased snapshots. This bypasses soft delete retention for those snapshots. Terraform then destroys the remaining resources it manages. |
 
 Both flags are updateable, so the choice can be changed on an existing workspace before it is deleted.
 
-A delete with `false` sets the default network action of the retained storage account to `Deny` with the Azure services bypass. Azure Backup restores through this bypass.
-So the account does not stay open to all networks when `enable_local_debugging` set the default action to `Allow`.
+### Retained resources
 
-The names of the vault and the storage account have only the last four characters of the workspace ID. So the delete first reads the `tre_workspace_id` tag of the vault and of the storage account.
-If a tag names another workspace, the delete stops with an error before its first change to the vault or the storage account.
-A resource without this tag also stops the delete, because its owner is not known. Terraform sets the tag only when it creates a resource, so a storage account from an early version of the template can have no tag.
-If the resource belongs to the workspace, add the tag: `az tag update --resource-id <resource ID> --operation Merge --tags tre_workspace_id=<full workspace ID>`. Then delete the workspace again.
+The script sets the retained account's default network action to `Deny` with the Azure services bypass for restores, even if local debugging allowed public access.
+It leaves the Azure Backup lock in place. Terraform removes the workspace private endpoints.
+If the vault is already absent, the script checks ownership and Terraform can still destroy the account and group if it manages them.
 
-A delete with `true` deletes the file shares only after Azure answers that it does not find the vault. If the read of the vault fails for another reason, the delete sends the vault delete again. It makes 20 tries at most.
-If Azure does not confirm the vault delete in these tries, the delete stops with an error, and the file shares and the Terraform state stay. Delete the workspace again.
+Before uninstalling, agree who will manage the retained data, access and costs. Record the full workspace ID, resource IDs and retention deadline.
+After retention ends, verify ownership and any recovery requirements before removing the backup data, storage and resource group.
+
+### Customer-managed keys
+
+With `enable_cmk_encryption` and `enable_backup` enabled, the template supplies the key and user-assigned identity when it creates the Recovery Services vault.
+A successful Terraform plan does not verify Azure's [requirements for customer-managed keys](https://learn.microsoft.com/azure/backup/encryption-at-rest-with-cmk).
+
+- Check that the subscription is allowlisted for CMK encryption at vault creation.
+- Use a key vault in the same region with soft delete and purge protection enabled. Verify the identity's access to the enabled RSA key.
+- Azure Backup does not support network-restricted key vaults or Backup private endpoints with this user-assigned identity configuration. Keep the TRE's network controls in place.
+
+Retaining the storage account also retains its key, identity and `Key Vault Crypto Service Encryption User` role assignment.
+The key and role assignment belong to the key store identified by `key_store_id`, outside the workspace resource group.
+Record the key ID, identity's principal ID and role assignment ID before removing the group, including in test environments.
+Keep the key and access available while any retained data needs them. Once no resources rely on them, remove the specific role assignment and retire the key under the key store's retention policy.
+
+### Ownership checks and retries
+
+Resource names contain only the last four characters of the workspace ID. The script checks the full `tre_workspace_id` tag on the resource group, storage account and vault, including on retries.
+It stops if a tag is missing or names another workspace. Older resources can lack tags because Terraform ignores subsequent tag changes.
+Only after independently verifying ownership, add a missing tag with `az tag update --resource-id <resource ID> --operation Merge --tags tre_workspace_id=<full workspace ID>` and retry.
+Do not overwrite a different workspace's tag.
+
+Only the Azure error codes `ResourceNotFound` and `ResourceGroupNotFound` confirm absence. After a vault deletion request, the script makes up to 20 attempts.
+If Azure cannot confirm deletion, the script leaves the shares and Terraform state intact. Resolve the lookup or deletion error before retrying.
+An explicit delete removes only `AzureBackupProtectionLock` on the verified account. If another lock blocks deletion, consult its owner.
 
 If the protection of an item is already stopped with its data kept, a delete with `true` also deletes that data. For example, an operator stopped the backups in the portal, or a delete with `false` failed.
-After a failed delete with `false`, the resource group and the storage account are not in the Terraform state, so a delete with `true` keeps them. Delete them by hand.
+An interrupted uninstall can leave some or all resources in Terraform state. Check the workspace's state and Azure inventory before retrying or changing the deletion option.
+Terraform will not manage resources already removed from state. Check for remaining resources after the retry.
+
+### Recovery from earlier bundle versions
 
 Before version 2.12.6, the retained path deleted the storage account and its share. The share delete failed with `DeleteShareWhenSnapshotLeased`, so the workspace stayed in `deleting_failed`.
 To delete such a workspace, upgrade it to 2.12.6 or later, then delete it again.
 The templates that build on the base workspace have the same fix in `tre-workspace-unrestricted` 0.15.5 and `tre-workspace-airlock-import-review` 0.18.5.
-The failed delete removed the resource group and the vault from the Terraform state, so the upgrade can end in `updating_failed` with an error that the resource group already exists.
+If the failed delete removed the resource group and vault from Terraform state, the upgrade can end in `updating_failed` because the resource group already exists.
 The API keeps the new template version after a failed upgrade, so the next delete uses the corrected script.
 
 Before version 2.12.6 (`tre-workspace-unrestricted` 0.15.5, `tre-workspace-airlock-import-review` 0.18.5), the delete with `delete_backups_on_uninstall = true` failed with `DeleteShareWhenSnapshotLeased` after the vault delete, so the workspace stayed in `deleting_failed`.
-To delete such a workspace, do these steps:
+Prefer upgrading and retrying the uninstall. If you must remove the share manually, **deleting the share with its leased snapshots permanently removes recovery data**.
 
-1. Delete the file share with its leased snapshots: `az rest --method delete --url "/subscriptions/<subscription ID>/resourceGroups/rg-<TRE ID>-ws-<short workspace ID>/providers/Microsoft.Storage/storageAccounts/stgws<short workspace ID>/fileServices/default/shares/vm-shared-storage?api-version=2023-05-01&\$include=leased-snapshots"`.
-   The URL has no host, so the Azure CLI uses the Resource Manager endpoint of its current cloud.
-2. Delete the workspace again.
+1. Confirm the workspace's subscription, full workspace ID and explicit decision to delete backups. Check its Terraform state.
+1. In that subscription, verify that `tre_workspace_id` on both the resource group and storage account matches the full ID. Stop if either tag is missing or differs.
+1. Run `az backup vault show --subscription <subscription ID> --resource-group <verified group> --name arsv-<TRE ID>-ws-<short workspace ID>`.
+   Proceed only if Azure returns `ResourceNotFound` for that vault. Stop if it exists, the group is missing or the lookup fails for any other reason.
+1. Use the full storage account resource ID from the verified account in `az rest --method delete --url "<verified storage account resource ID>/fileServices/default/shares/vm-shared-storage?api-version=2023-05-01&\$include=leased-snapshots"`.
+1. Retry workspace deletion and compare the remaining resources with the intended inventory.
 
 > **Note:** If [vault immutability](https://learn.microsoft.com/azure/backup/backup-azure-immutable-vault-concept) is enabled on the Recovery Services Vault (for example, enforced by an Azure Policy in your environment), backups cannot be deleted before they expire. In this case `delete_backups_on_uninstall = true` will not be able to remove the backups or vault, and workspace deletion may fail.
 

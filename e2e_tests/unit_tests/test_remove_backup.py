@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "templates/workspaces/base/remove_backup.sh"
 BACKUP = [
@@ -29,6 +31,8 @@ STORAGE = [
     "azurerm_key_vault_key.encryption_key[0]",
 ]
 WORKSPACE = "workspace-1234"
+GROUP = "azurerm_resource_group.ws"
+LOCK_WAIT = "terraform_data.wait_for_backup_cleanup[0]"
 # The names of the vault and the storage account have only the last four characters of the workspace ID.
 OTHER_WORKSPACE = "another-workspace-1234"
 OTHER = [
@@ -42,21 +46,27 @@ LOCK = (
     "/subscriptions/sub/resourcegroups/rg-tre-ws-1234/providers/Microsoft.Storage/storageAccounts/stgws1234"
     "/providers/Microsoft.Authorization/locks/AzureBackupProtectionLock"
 )
+INVALID_TYPE = "ERROR: (InvalidResourceType) The resource type could not be found for this API version."
 
 FAKE_AZ = """import json,os,sys
 args=sys.argv[1:]
 with open(os.environ['CALLS'],'a') as f:f.write(json.dumps(args)+'\\n')
 state=json.load(open(os.environ['AZ_STATE']))
 command=' '.join(args[:3])
+for prefix, error in state['lookup_errors'].items():
+    if command.startswith(prefix):
+        print(error,file=sys.stderr);sys.exit(1)
+if command.startswith('group show'):
+    print(state['group_owner']);sys.exit(0)
 if command.startswith('backup vault show'):
     if state['delete_sent'] and state['read_errors']>0:
         state['read_errors']-=1;json.dump(state,open(os.environ['AZ_STATE'],'w'))
-        print('(ServiceUnavailable) The service is temporarily unavailable.',file=sys.stderr);sys.exit(1)
+        print(state['read_error'] or '(ServiceUnavailable) The service is temporarily unavailable.',file=sys.stderr);sys.exit(1)
     if not state['vault']:print('(ResourceNotFound) The Resource was not found.',file=sys.stderr);sys.exit(1)
     if '--query' in args:print(state['vault_owner'])
     sys.exit(0)
 if command.startswith('backup item list'):
-    if 'AzureStorage' in args:
+    if 'AzureStorage' in args and state['item'] is not None:
         print('StorageContainer;storage;rg;stgws1234\\tAzureFileShare;share\\t'+state['item']+'\\t'+str(state['deferred']))
     sys.exit(0)
 if command.startswith('backup protection disable'):
@@ -68,10 +78,16 @@ if command.startswith('resource show'):
     if not state['account']:print('(ResourceNotFound) The Resource was not found.',file=sys.stderr);sys.exit(1)
     if '--query' in args:print(state['account_owner'])
     sys.exit(0)
-if command.startswith('lock list'):print(os.environ['LOCK']);sys.exit(0)
+if command.startswith('lock list'):
+    import jmespath
+    if not state['account']:print('ERROR: (ResourceNotFound) No account',file=sys.stderr);sys.exit(1)
+    locks=[dict(id=value,level=os.environ['LOCK_LEVEL']) for value in os.environ['LOCK'].splitlines()]
+    print('\\n'.join(jmespath.search(args[args.index('--query')+1],locks)));sys.exit(0)
 if command.startswith('storage account update') and state['update_fails']:
     print('(AuthorizationFailed) The client has no authorization.',file=sys.stderr);sys.exit(1)
 if args[:3]==['rest','--method','get'] and '/fileServices/default/shares' in args[4]:print('vm-shared-storage');sys.exit(0)
+if args[:3]==['rest','--method','delete'] and '/fileServices/default/shares/' in args[4] and state['share_locked']:
+    print('ERROR: (ScopeLocked) A lock prevents this deletion.',file=sys.stderr);sys.exit(1)
 if args[:3]==['rest','--method','delete'] and 'Microsoft.RecoveryServices/vaults' in args[4]:
     state['delete_sent']=True
     if not state['vault_delete_fails']:state['vault']=False
@@ -86,6 +102,7 @@ path=os.environ['TF_STATE']
 items=open(path).read().split()
 if sys.argv[1:3]==['state','list']:print('\\n'.join(items))
 elif sys.argv[1:3]==['state','rm']:open(path,'w').write('\\n'.join(i for i in items if i!=sys.argv[3]))
+elif sys.argv[1:]==['destroy']:open('destroy.txt','w').write('\\n'.join(items))
 """
 
 
@@ -108,6 +125,7 @@ class RemoveBackupTests(unittest.TestCase):
             "AZ_STATE": str(self.folder / "az.json"),
             "TF_STATE": str(self.folder / "state.txt"),
             "LOCK": LOCK,
+            "LOCK_LEVEL": "CanNotDelete",
         }
 
     def run_script(
@@ -118,10 +136,15 @@ class RemoveBackupTests(unittest.TestCase):
         item="Protected",
         deferred=False,
         update_fails=False,
+        group_owner=WORKSPACE,
         vault_owner=WORKSPACE,
         account_owner=WORKSPACE,
         vault_delete_fails=False,
         vault_read_errors=0,
+        vault_read_error=None,
+        lookup_errors=None,
+        share_locked=False,
+        tracked=None,
     ):
         # After the first vault DELETE, the fake Azure CLI fails vault_read_errors reads of the vault with an
         # error that is not "not found".
@@ -131,18 +154,26 @@ class RemoveBackupTests(unittest.TestCase):
             "item": item,
             "deferred": deferred,
             "update_fails": update_fails,
+            "group_owner": group_owner,
             "vault_owner": vault_owner,
             "account_owner": account_owner,
             "vault_delete_fails": vault_delete_fails,
             "read_errors": vault_read_errors,
+            "read_error": vault_read_error,
+            "lookup_errors": lookup_errors or {},
+            "share_locked": share_locked,
             "delete_sent": False,
         }
         (self.folder / "az.json").write_text(json.dumps(state))
         (self.folder / "calls.jsonl").unlink(missing_ok=True)
-        (self.folder / "state.txt").write_text("\n".join(BACKUP + STORAGE + OTHER + ["azurerm_resource_group.ws"]))
+        (self.folder / "destroy.txt").unlink(missing_ok=True)
+        if tracked is None:
+            tracked = BACKUP + STORAGE + OTHER + [GROUP]
+        (self.folder / "state.txt").write_text("\n".join(tracked))
         arguments = ["rg-mgmt", "stmgmt", "tfstate", "tre", WORKSPACE, "true", delete_backups, ""]
         result = subprocess.run(
-            ["bash", "./remove_backup.sh", *arguments],
+            # Model Porter's next step with the fake binary only. Record which addresses it would destroy.
+            ["bash", "-c", 'bash ./remove_backup.sh "$@" && ./bin/terraform destroy', "uninstall", *arguments],
             cwd=self.folder,
             env=self.env,
             capture_output=True,
@@ -151,6 +182,14 @@ class RemoveBackupTests(unittest.TestCase):
         )
         calls = [json.loads(line) for line in (self.folder / "calls.jsonl").read_text().splitlines()]
         return result, set((self.folder / "state.txt").read_text().split()), calls
+
+    def test_workspace_uninstall_checks_backups_before_terraform_destroy(self):
+        for bundle in ("base", "unrestricted", "airlock-import-review"):
+            with self.subTest(bundle=bundle):
+                manifest = yaml.safe_load((ROOT / "templates/workspaces" / bundle / "porter.yaml").read_text())
+                check, destroy = manifest["uninstall"]
+                self.assertEqual(check["exec"]["command"], "./remove_backup.sh")
+                self.assertIn("terraform", destroy)
 
     @staticmethod
     def deletes(calls, part):
@@ -254,6 +293,13 @@ class RemoveBackupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
 
+    def test_retention_keeps_live_data_even_before_the_first_item_exists(self):
+        result, state, calls = self.run_script("false", item=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.disables(calls), [])
+        self.assertEqual(state, set(OTHER))
+        self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(OTHER))
+
     def test_a_repeated_delete_without_a_vault_still_deletes_the_shares(self):
         # An earlier delete can have deleted the vault and then failed on a leased share snapshot.
         result, _, calls = self.run_script("true", vault=False)
@@ -302,12 +348,39 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertEqual(self.changes(calls), [])
                 self.assertEqual(state, set(BACKUP + STORAGE + OTHER + ["azurerm_resource_group.ws"]))
 
-    def test_the_backup_lock_of_the_workspace_storage_account_is_deleted(self):
-        for delete_backups in ("false", "true"):
-            with self.subTest(delete_backups=delete_backups):
-                result, _, calls = self.run_script(delete_backups)
-                self.assertEqual(result.returncode, 0, result.stderr)
+    def test_retention_preserves_all_locks(self):
+        self.env["LOCK"] = LOCK + "\n" + LOCK.rsplit("/", 1)[0] + "/OperationsHold"
+        result, _, calls = self.run_script("false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(call[0] == "lock" for call in calls))
+        self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(OTHER))
+
+    def test_deletion_only_removes_the_backup_lock_at_the_exact_account_scope(self):
+        account, lock_name = LOCK.split("/providers/Microsoft.Authorization/")
+        self.env["LOCK"] = "\n".join(
+            [
+                LOCK.rsplit("/", 1)[0] + "/OperationsHold",
+                LOCK + "-manual",
+                account + "/fileServices/default/shares/share/providers/Microsoft.Authorization/" + lock_name,
+                account.split("/providers/")[0] + "/providers/Microsoft.Authorization/" + lock_name,
+                LOCK,
+            ]
+        )
+        for vault in (True, False):
+            with self.subTest(vault=vault):
+                result, _, calls = self.run_script("true", vault=vault, share_locked=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ScopeLocked", result.stderr)
                 self.assertEqual([call[3] for call in calls if call[:2] == ["lock", "delete"]], [LOCK])
+                self.assertFalse((self.folder / "destroy.txt").exists())
+
+    def test_a_read_only_lock_with_the_backup_lock_name_is_preserved(self):
+        self.env["LOCK_LEVEL"] = "ReadOnly"
+        result, _, calls = self.run_script("true", vault=False, share_locked=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ScopeLocked", result.stderr)
+        self.assertNotIn(["lock", "delete"], [call[:2] for call in calls])
+        self.assertFalse((self.folder / "destroy.txt").exists())
 
     def test_the_workspace_tag_match_ignores_the_case(self):
         owner = WORKSPACE.upper()
@@ -346,25 +419,78 @@ class RemoveBackupTests(unittest.TestCase):
         self.assert_stopped_for_a_missing_tag(result, state, calls)
         self.assertIn("Storage account stgws1234", result.stderr)
 
-    def test_retained_backups_without_a_vault_do_not_change_a_storage_account_without_the_workspace_tag(self):
-        # Without a vault, a delete with retained backups makes no change to the storage account.
-        # So it does not read the tag, and it does not fail.
-        result, state, calls = self.run_script("false", vault=False, account_owner="")
+    def test_retention_without_a_vault_checks_storage_before_terraform_destroy(self):
+        for owner in ("", OTHER_WORKSPACE):
+            with self.subTest(owner=owner):
+                result, state, calls = self.run_script("false", vault=False, account_owner=owner)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Storage account stgws1234", result.stderr)
+                self.assertEqual(self.changes(calls), [])
+                self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+                self.assertFalse((self.folder / "destroy.txt").exists())
+
+    def test_retention_without_a_vault_leaves_owned_resources_to_terraform(self):
+        for tracked in ([GROUP, *STORAGE], []):
+            with self.subTest(tracked=tracked):
+                result, _, calls = self.run_script("false", vault=False, tracked=tracked)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.changes(calls), [])
+                self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(tracked))
+
+    def test_an_unverified_group_stops_uninstall_even_when_the_vault_and_storage_are_gone(self):
+        for owner in ("", OTHER_WORKSPACE):
+            for delete_backups in ("false", "true"):
+                with self.subTest(owner=owner, delete_backups=delete_backups):
+                    result, state, calls = self.run_script(
+                        delete_backups, vault=False, account=False, group_owner=owner
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Resource group rg-tre-ws-1234", result.stderr)
+                    self.assertEqual(self.changes(calls), [])
+                    self.assertIn(GROUP, state)
+                    self.assertFalse((self.folder / "destroy.txt").exists())
+
+    def test_confirmed_group_absence_needs_no_backup_changes(self):
+        error = "ERROR: (ResourceGroupNotFound) Resource group 'rg-tre-ws-1234' could not be found.\nCode: ResourceGroupNotFound"
+        result, state, calls = self.run_script("true", tracked=[], lookup_errors={"group show": error})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state, set())
         self.assertEqual(self.changes(calls), [])
-        self.assertNotIn(["lock", "list"], [call[:2] for call in calls])
-        self.assertEqual(state, set(BACKUP + STORAGE + OTHER + ["azurerm_resource_group.ws"]))
+        self.assertEqual((self.folder / "destroy.txt").read_text(), "")
+
+    def test_unknown_initial_reads_do_not_prove_absence(self):
+        for command, error in (
+            ("backup vault show", INVALID_TYPE),
+            ("resource show", INVALID_TYPE),
+            ("group show", INVALID_TYPE),
+            ("backup vault show", "ERROR: (Forbidden) Access denied. Details: (ResourceNotFound)"),
+            ("resource show", "ERROR: (ParentResourceNotFound) The parent does not exist."),
+            ("group show", "ERROR: HTTP 404. The resource group was not found."),
+        ):
+            with self.subTest(command=command, error=error):
+                delete = "false" if command == "resource show" else "true"
+                result, state, calls = self.run_script(delete, lookup_errors={command: error})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(self.changes(calls), [])
+                self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+                self.assertFalse((self.folder / "destroy.txt").exists())
 
     def test_a_vault_delete_that_azure_does_not_confirm_keeps_the_shares_and_the_state(self):
         # The vault DELETE fails, and then each read of the vault fails with an error that is not "not found".
         # Such a read does not show that the vault is gone.
-        result, state, calls = self.run_script("true", vault_delete_fails=True, vault_read_errors=99)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("could not be deleted", result.stderr)
-        self.assertIn("ServiceUnavailable", result.stderr)
-        self.assertEqual(len(self.deletes(calls, "Microsoft.RecoveryServices/vaults")), 20)
-        self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
-        self.assertEqual(state, set(BACKUP + STORAGE + OTHER + ["azurerm_resource_group.ws"]))
+        for error in (None, INVALID_TYPE):
+            with self.subTest(error=error):
+                result, state, calls = self.run_script(
+                    "true", vault_delete_fails=True, vault_read_errors=99, vault_read_error=error
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("could not be deleted", result.stderr)
+                self.assertIn(error or "ServiceUnavailable", result.stderr)
+                self.assertEqual(len(self.deletes(calls, "Microsoft.RecoveryServices/vaults")), 20)
+                self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
+                self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+                self.assertFalse((self.folder / "destroy.txt").exists())
 
     def test_one_failed_read_of_the_vault_does_not_stop_the_delete(self):
         # The vault DELETE passes. The first read of the vault after it fails, and the next read gets "not found".
@@ -376,8 +502,16 @@ class RemoveBackupTests(unittest.TestCase):
         self.assertGreater(share, vault[-1])
         self.assertEqual(state, set(STORAGE + OTHER + ["azurerm_resource_group.ws"]))
 
-    def test_a_repeated_delete_without_the_storage_account_does_nothing(self):
-        result, _, calls = self.run_script("true", vault=False, account=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
-        self.assertNotIn(["lock", "list"], [call[:2] for call in calls])
+    def test_missing_account_skips_lock_lookup_in_the_script_and_terraform_destroy(self):
+        for vault in (True, False):
+            for delete_backups in ("false", "true"):
+                with self.subTest(vault=vault, delete_backups=delete_backups):
+                    result, _, calls = self.run_script(delete_backups, vault=vault, account=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
+                    self.assertNotIn(["lock", "list"], [call[:2] for call in calls])
+                    self.assertNotIn(LOCK_WAIT, (self.folder / "destroy.txt").read_text().split())
+                    self.assertEqual(
+                        len(self.deletes(calls, "Microsoft.RecoveryServices/vaults")),
+                        int(vault and delete_backups == "true"),
+                    )

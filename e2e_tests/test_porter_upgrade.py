@@ -25,16 +25,17 @@ from e2e_tests.conftest import (
     create_or_get_test_workspace,
     get_workspace_owner_token,
 )
-from e2e_tests.helpers import assert_status, get_admin_token, get_auth_header, get_full_endpoint
+from e2e_tests.helpers import get_admin_token, get_auth_header, get_full_endpoint
 from e2e_tests.resources import strings
 from e2e_tests.resources.deployment import check_deployment
-from e2e_tests.resources.resource import TIMEOUT, get_resource, post_resource
+from e2e_tests.resources.resource import TIMEOUT, disable_and_delete_resource, get_resource, post_resource
 from e2e_tests.resources.sql_lifecycle import TERMINAL_STATES, sql_lifecycle
 from e2e_tests.resources.sql_probe import COMPUTE_API, arm_client
-from e2e_tests.resources.upgrade_seed import require_own_seed
+from e2e_tests.resources.upgrade_seed import report_seed, require_own_seed
 
 LOGGER = logging.getLogger(__name__)
 SEED_NAME = "E2E Porter upgrade seed"
+SEED_ID_VARIABLE = "PORTER_SEED_WORKSPACE_ID"
 ACTION_VM = "Porter upgrade action VM"
 UNINSTALL_VM = "Porter upgrade uninstall VM"
 # The Resource Processor reports this text when stored overrides stop an action.
@@ -99,33 +100,35 @@ async def seed_vms(workspace_path, token, verify):
 
 
 async def finished(client, operation_endpoint, token):
-    """Wait for an operation and return its status and its messages."""
+    """Return the status and whether Porter required an upgrade. Keep diagnostic text out of pytest reports."""
     while True:
         state, message, steps = await check_deployment(client, operation_endpoint, token)
         if state in TERMINAL_STATES:
-            return state, f"{message} {steps}"
+            return state, UPGRADE_REQUIRED in message or UPGRADE_REQUIRED in steps
         await asyncio.sleep(30)
 
 
 async def send_action(resource_path, action, token, verify):
-    """Send a custom action and return the status and the messages of its operation."""
+    """Send a custom action and wait for its operation."""
     async with AsyncClient(verify=verify, timeout=TIMEOUT) as client:
         response = await client.post(
             get_full_endpoint(f"/api{resource_path}/invoke-action"),
             headers=get_auth_header(token),
             params={"action": action},
         )
-        assert_status(response, [status.HTTP_202_ACCEPTED], f"The {action} action could not be sent")
+        if response.status_code != status.HTTP_202_ACCEPTED:
+            raise AssertionError(f"The {action} action failed with HTTP {response.status_code}")
         return await finished(client, response.headers["Location"], token)
 
 
 async def send_delete(resource_path, token, verify):
-    """Delete a disabled resource and return the status and the messages of its operation."""
+    """Delete a disabled resource and wait for its operation."""
     async with AsyncClient(verify=verify, timeout=TIMEOUT) as client:
         headers = get_auth_header(token)
         headers["etag"] = "*"
         response = await client.delete(get_full_endpoint(f"/api{resource_path}"), headers=headers)
-        assert_status(response, [status.HTTP_200_OK], "The resource could not be deleted")
+        if response.status_code != status.HTTP_200_OK:
+            raise AssertionError(f"The delete failed with HTTP {response.status_code}")
         return await finished(client, response.headers["Location"], token)
 
 
@@ -149,7 +152,7 @@ async def upgrade_in_place(resource_path, token, verify):
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.porter_upgrade_seed
 @pytest.mark.timeout(285 * 60)
-async def test_seed_resources_with_legacy_overrides(verify):
+async def test_seed_resources_with_legacy_overrides(verify, request):
     require_test_app()
     admin_token = await get_admin_token(verify)
     if await find_seed(admin_token, verify) is not None:
@@ -174,6 +177,7 @@ async def test_seed_resources_with_legacy_overrides(verify):
         await post_resource({"isEnabled": False}, f"/api{uninstall_path}", token, verify, method="PATCH")
         LOGGER.info("Seed workspace %s has a Guacamole service and two Windows VMs", workspace_id)
         resources.keep(workspace_path)
+        report_seed(request, SEED_ID_VARIABLE, workspace_id)
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -186,11 +190,19 @@ async def test_upgrade_clears_legacy_overrides(verify):
     if seed is None:
         raise ValueError("Run the porter_upgrade_seed case on the earlier release first")
     # The clean-up of this case deletes the workspace, and another workspace can have the seed name.
-    require_own_seed(seed, admin_token)
+    require_own_seed(seed, admin_token, SEED_ID_VARIABLE)
     workspace_id = seed["id"]
     workspace_path = f"/workspaces/{workspace_id}"
     async with sql_lifecycle(verify, deadline_variable="PORTER_UPGRADE_VALIDATION_DEADLINE") as resources:
-        resources.own(workspace_path, clean_up_test_workspace, "", workspace_path, verify)
+        # The disable upgrades the remaining children. Report a failed upgrade even if recovery deletes the workspace.
+        resources.own(
+            workspace_path,
+            disable_and_delete_resource,
+            f"/api{workspace_path}",
+            admin_token,
+            verify,
+            defer_disable_failure=True,
+        )
         LOGGER.info("Seed workspace %s at template version %s", workspace_id, seed["templateVersion"])
         token = await get_workspace_owner_token(workspace_id, verify)
         action_vm, uninstall_vm = await seed_vms(workspace_path, token, verify)
@@ -201,12 +213,14 @@ async def test_upgrade_clears_legacy_overrides(verify):
 
         async with arm_client() as arm:
             # The stored overrides stop a custom action and an uninstall before Porter runs.
-            state, message = await send_action(action_path, "stop", token, verify)
+            state, upgrade_required = await send_action(action_path, "stop", token, verify)
             assert state == strings.RESOURCE_ACTION_STATUS_FAILED, f"The stop action ended with {state}"
-            assert UPGRADE_REQUIRED in message, "The stop action failed without the upgrade-required message"
-            state, message = await send_delete(uninstall_path, token, verify)
+            if upgrade_required is not True:
+                raise AssertionError("The stop action failed without the upgrade-required message")
+            state, upgrade_required = await send_delete(uninstall_path, token, verify)
             assert state == strings.RESOURCE_STATUS_DELETING_FAILED, f"The uninstall ended with {state}"
-            assert UPGRADE_REQUIRED in message, "The uninstall failed without the upgrade-required message"
+            if upgrade_required is not True:
+                raise AssertionError("The uninstall failed without the upgrade-required message")
             assert await arm.request("GET", uninstall_id, COMPUTE_API, missing_ok=True) is not None
             LOGGER.info("The stored overrides stopped the custom action and the uninstall")
 

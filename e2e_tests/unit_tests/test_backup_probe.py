@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from httpx import Response
+from httpx import AsyncClient, MockTransport, Response
 from jsonschema import validate
 import yaml
 
@@ -17,10 +17,13 @@ from e2e_tests import test_backup_restore as case
 from e2e_tests.resources import backup
 from e2e_tests.resources import backup_probe as probe
 from e2e_tests.resources import sql_lifecycle
+from e2e_tests.resources.sql_probe import ArmClient
 
 ROOT = Path(__file__).resolve().parents[2]
 VAULT = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd/providers/Microsoft.RecoveryServices/vaults/arsv-tre-ws-abcd"
 ACCOUNT = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd/providers/Microsoft.Storage/storageAccounts/stgwsabcd"
+BACKUP_LOCK = f"{ACCOUNT}/providers/Microsoft.Authorization/locks/AzureBackupProtectionLock"
+OPERATION = f"{VAULT}/backupOperations/item-delete"
 ITEM = f"{VAULT}/backupFabrics/Azure/protectionContainers/StorageContainer;storage;rg;stgwsabcd/protectedItems/AzureFileShare;x"
 PROBE_ID = "0123456789abcdef0123456789abcdef"
 WORKSPACE = "00000000-0000-0000-0000-00000000abcd"
@@ -133,11 +136,9 @@ class FakeResponse:
         return self._body
 
 
-def fake_arm(post=None, get=None, request=None, send=None):
+def fake_arm(post=None, get=None, request=None):
     credential = SimpleNamespace(get_token=lambda scope: SimpleNamespace(token="token"))
-    client = SimpleNamespace(
-        post=AsyncMock(return_value=post), get=AsyncMock(side_effect=get or []), request=AsyncMock(side_effect=send)
-    )
+    client = SimpleNamespace(post=AsyncMock(return_value=post), get=AsyncMock(side_effect=get or []))
     return SimpleNamespace(client=client, credential=credential, request=AsyncMock(side_effect=request))
 
 
@@ -149,7 +150,7 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_request_returns_the_job_that_azure_backup_starts(self):
         arm = fake_arm(
-            post=FakeResponse(202, headers={"Azure-AsyncOperation": "https://status"}),
+            post=FakeResponse(202, headers={"Azure-AsyncOperation": f"{backup.ARM}{OPERATION}"}),
             get=[
                 FakeResponse(200, {"status": "InProgress"}),
                 FakeResponse(200, {"status": "Succeeded", "properties": {"jobId": "job-1"}}),
@@ -161,10 +162,19 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_request_that_starts_no_job_fails(self):
         for post, get in (
             (FakeResponse(400), []),
-            (FakeResponse(202, headers={"Location": "https://status"}), [FakeResponse(200, {"status": "Failed"})]),
+            (
+                FakeResponse(202, headers={"Location": f"{backup.ARM}{OPERATION}"}),
+                [FakeResponse(200, {"status": "Failed"})],
+            ),
         ):
             with self.subTest(status=post.status_code), self.assertRaises((RuntimeError, AssertionError)):
                 await backup.start_job(fake_arm(post=post, get=get), f"{ITEM}/backup", {})
+
+    async def test_a_polling_url_outside_arm_does_not_receive_a_token(self):
+        arm = fake_arm()
+        with self.assertRaisesRegex(RuntimeError, "operation URL"):
+            await backup.wait_for_operation(arm, Response(202, headers={"Location": "https://other.example/operation"}))
+        arm.client.get.assert_not_awaited()
 
     async def test_only_a_completed_job_passes(self):
         def job(state):
@@ -204,50 +214,74 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["properties"]["restoreFilePaths"], [{"path": "e2e.txt", "fileSpecType": "File"}])
         wait.assert_awaited_once_with(unittest.mock.ANY, VAULT, "job-2")
 
-    def retained_backup_requests(self, group, soft_delete, refused=(), owners=None, statuses=None, errors=None):
-        """Give the calls and the ARM client of a removal.
-
-        owners gives the tre_workspace_id tag of a resource, or None for no tag.
-        Azure refuses a change to a resource in refused, and the soft delete change with soft delete on. A refusal
-        is HTTP 400 with the error code of that change in REFUSALS.
-        errors gives the body of another HTTP 400 for a change to a resource, or None for HTTP 400 without a body.
-        statuses gives the HTTP statuses of the first changes to a resource.
-        """
+    def retained_backup_requests(
+        self, group, soft_delete, refused=(), owners=None, statuses=None, errors=None, replies=None
+    ):
+        """Run the real ARM client with a local transport. Override individual responses by method and path."""
         calls = []
+        self.requests = []
         owners = owners or {}
         errors = errors or {}
+        replies = replies or {}
         statuses = {resource: list(codes) for resource, codes in (statuses or {}).items()}
+        locks = {
+            lock_id: {"id": lock_id.lower(), "properties": {"level": "CanNotDelete"}}
+            for lock_id in (
+                BACKUP_LOCK,
+                f"{ACCOUNT}/providers/Microsoft.Authorization/locks/OperationsHold",
+                f"{group}/providers/Microsoft.Authorization/locks/OperationsHold",
+            )
+        }
 
-        async def send(method, url, **kwargs):
-            # The removal sends these changes through the HTTP client, because it reads their status and error code.
-            resource_id = url.removeprefix(backup.ARM)
+        def handle(request):
+            method, resource_id = request.method, request.url.path
+            self.requests.append(request)
             calls.append((method, resource_id))
+            if replies.get((method, resource_id)):
+                return replies[method, resource_id].pop(0)
+            if method == "GET":
+                if resource_id == OPERATION:
+                    return Response(200, json={"status": "Succeeded"})
+                if resource_id == CONFIG:
+                    return Response(200, json={"properties": {"softDeleteFeatureState": soft_delete}})
+                if resource_id.endswith("/locks"):
+                    return Response(200, json={"value": list(locks.values())})
+                if resource_id in locks:
+                    return Response(200, json=locks[resource_id])
+                if resource_id.endswith("/backupProtectedItems"):
+                    item = {"id": "/Subscriptions/" + ITEM.removeprefix("/subscriptions/"), "properties": {}}
+                    return Response(200, json={"value": [item]})
+                if resource_id == ITEM and soft_delete == "Enabled":
+                    return Response(
+                        200,
+                        json={
+                            "properties": {
+                                "isScheduledForDeferredDelete": True,
+                                "deferredDeleteTimeInUTC": "2030-04-12T00:00:00Z",
+                            }
+                        },
+                    )
+                if ("DELETE", resource_id) in calls:
+                    return Response(404, json={"error": {"code": "ResourceNotFound"}})
+                owner = owners.get(resource_id, WORKSPACE)
+                return Response(200, json={"tags": {"tre_workspace_id": owner}} if owner else {})
             if statuses.get(resource_id):
-                return FakeResponse(statuses[resource_id].pop(0))
+                return Response(statuses[resource_id].pop(0))
             if resource_id in errors:
                 body = errors[resource_id]
                 return Response(400) if body is None else Response(400, json=body)
             if resource_id in refused or (resource_id == CONFIG and soft_delete == "Enabled"):
                 return Response(400, json={"error": {"code": REFUSALS[resource_id], "message": ERROR_TEXT}})
-            return FakeResponse(202)
+            if resource_id == ITEM:
+                return Response(
+                    202, headers={"Azure-AsyncOperation": f"{backup.ARM}{OPERATION}?api-version={backup.BACKUP_API}"}
+                )
+            return Response(204)
 
-        async def request(method, resource_id, api_version, **kwargs):
-            calls.append((method, resource_id))
-            if method != "GET":
-                return {}
-            if resource_id.endswith("/vaultconfig"):
-                return {"properties": {"softDeleteFeatureState": soft_delete}}
-            if resource_id.endswith("/locks"):
-                return {"value": [{"id": f"{group}/providers/Microsoft.Authorization/locks/backup"}]}
-            if resource_id.endswith("/backupProtectedItems"):
-                return {"value": [{"id": "/Subscriptions/" + ITEM.removeprefix("/subscriptions/"), "properties": {}}]}
-            # The group, the vault and the account exist before their delete. Each wait sees the resource gone.
-            if resource_id in {resource for verb, resource in calls if verb == "DELETE"}:
-                return None
-            owner = owners.get(resource_id, WORKSPACE)
-            return {"tags": {"tre_workspace_id": owner}} if owner else {}
-
-        return calls, fake_arm(request=request, send=send)
+        client = AsyncClient(transport=MockTransport(handle))
+        self.addAsyncCleanup(client.aclose)
+        credential = SimpleNamespace(get_token=lambda scope: SimpleNamespace(token="token"))
+        return calls, ArmClient(client, credential)
 
     async def test_the_retained_vault_is_removed_with_soft_delete_off_first(self):
         group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
@@ -257,17 +291,16 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
         deletes = [resource for method, resource in calls if method == "DELETE"]
         # The removal reads the group, the vault and the account before its first change.
         self.assertEqual(calls[:4], [("GET", group), ("GET", VAULT), ("GET", ACCOUNT), ("PATCH", CONFIG)])
-        change = arm.client.request.await_args
-        self.assertEqual(change.args, ("PATCH", f"{backup.ARM}{CONFIG}"))
-        self.assertEqual(change.kwargs["params"], {"api-version": backup.BACKUP_API})
-        self.assertEqual(change.kwargs["json"], {"properties": {"softDeleteFeatureState": "Disabled"}})
+        change = self.requests[3]
+        self.assertEqual(change.url.params["api-version"], backup.BACKUP_API)
+        self.assertEqual(json.loads(change.content), {"properties": {"softDeleteFeatureState": "Disabled"}})
         self.assertEqual(
             deletes,
             [
                 ITEM,
                 CONTAINER,
                 VAULT,
-                f"{group}/providers/Microsoft.Authorization/locks/backup",
+                BACKUP_LOCK,
                 group,
             ],
         )
@@ -285,13 +318,13 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
                 ITEM,
                 CONTAINER,
                 VAULT,
-                f"{group}/providers/Microsoft.Authorization/locks/backup",
+                BACKUP_LOCK,
                 group,
             ],
         )
 
     async def test_a_vault_that_keeps_soft_delete_stays_with_a_delete_date(self):
-        # Azure keeps deleted backup data for 14 days and can refuse the delete of a vault with that data.
+        # Azure can refuse to delete a vault with soft-deleted data.
         # Azure refuses each of the three changes with HTTP 400 and the error code of that change.
         group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
         calls, arm = self.retained_backup_requests(group, "Enabled", refused=(CONTAINER, VAULT))
@@ -299,18 +332,135 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(backup.LOGGER, "WARNING") as logs:
             await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
         deletes = [resource for method, resource in calls if method == "DELETE"]
-        self.assertEqual(
-            deletes, [ITEM, CONTAINER, VAULT, f"{group}/providers/Microsoft.Authorization/locks/backup", ACCOUNT]
-        )
+        self.assertEqual(deletes, [ITEM, CONTAINER, VAULT, BACKUP_LOCK, ACCOUNT])
         self.assertEqual(calls[-1], ("PATCH", f"{group}/providers/Microsoft.Resources/tags/default"))
-        tags = arm.request.await_args.kwargs["body"]["properties"]["tags"]
-        self.assertRegex(tags["e2e_delete_after"], r"^\d{4}-\d{2}-\d{2}$")
+        tags = json.loads(self.requests[-1].content)["properties"]["tags"]
+        self.assertEqual(tags["e2e_delete_after"], "2030-04-13")
         # The log shows the error code of each refusal, and not the message text of Azure.
         refusals = [message for message in logs.output if "Azure refused" in message]
         self.assertEqual(len(refusals), 3)
         for message, resource in zip(refusals, (CONFIG, CONTAINER, VAULT)):
             self.assertRegex(message, f"{re.escape(resource)} with HTTP 400 and the error code {REFUSALS[resource]}$")
         self.assertNotIn(ERROR_TEXT, "\n".join(logs.output))
+
+    async def test_failed_item_deletion_stops_before_unregister_and_storage_cleanup(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for state in ("Failed", "Canceled"):
+            with self.subTest(state=state):
+                replies = {
+                    ("GET", OPERATION): [
+                        Response(200, json={"status": "InProgress"}),
+                        Response(200, json={"status": state, "error": {"message": ERROR_TEXT}}),
+                    ]
+                }
+                calls, arm = self.retained_backup_requests(
+                    group, "Enabled", refused=(CONTAINER, VAULT), replies=replies
+                )
+                with self.assertRaisesRegex(RuntimeError, "operation did not succeed") as caught:
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertNotIn(ERROR_TEXT, str(caught.exception))
+                self.assertEqual(calls[-3:], [("DELETE", ITEM), ("GET", OPERATION), ("GET", OPERATION)])
+                self.assert_the_kept_vault_steps_did_not_run(calls, group)
+
+    async def test_confirm_all_item_expiries_and_storage_deletion_before_tagging(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        other = f"{ITEM}-other"
+        later = {"isScheduledForDeferredDelete": True, "deferredDeleteTimeInUTC": "2030-05-31T23:30:00-01:00"}
+        stopped = {"protectionState": "ProtectionStopped", "isScheduledForDeferredDelete": False}
+        replies = {
+            ("GET", f"{VAULT}/backupProtectedItems"): [
+                Response(200, json={"value": [{"id": other, "properties": later}, {"id": ITEM, "properties": stopped}]})
+            ],
+            ("GET", other): [Response(200, json={"properties": later})],
+            ("DELETE", ITEM): [Response(202, headers={"Location": f"{backup.ARM}{OPERATION}"})],
+            ("GET", OPERATION): [Response(202), Response(204)],
+            ("GET", ITEM): [Response(200, json={"properties": stopped})],
+            ("GET", ACCOUNT): [
+                Response(200, json={"tags": {"tre_workspace_id": WORKSPACE}}),
+                Response(200, json={"properties": {"provisioningState": "Deleting"}}),
+            ],
+        }
+        calls, arm = self.retained_backup_requests(group, "Enabled", refused=(CONTAINER, VAULT), replies=replies)
+        await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+        self.assertNotIn(("DELETE", other), calls)
+        self.assertEqual(calls.count(("DELETE", CONTAINER)), 1)
+        self.assertEqual(
+            calls[calls.index(("DELETE", ITEM)) + 1 : calls.index(("DELETE", CONTAINER))],
+            [("GET", OPERATION), ("GET", OPERATION), ("GET", ITEM), ("GET", ITEM)],
+        )
+        self.assertEqual(calls[-4:-1], [("DELETE", ACCOUNT), ("GET", ACCOUNT), ("GET", ACCOUNT)])
+        tags = json.loads(self.requests[-1].content)["properties"]["tags"]
+        self.assertEqual(tags["e2e_delete_after"], "2030-06-02")
+
+    async def test_a_vault_refusal_needs_a_verified_deferred_deletion_and_expiry(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for item in (Response(404), Response(200, json={"properties": {"isScheduledForDeferredDelete": True}})):
+            with self.subTest(code=item.status_code):
+                calls, arm = self.retained_backup_requests(
+                    group, "Enabled", refused=(CONTAINER, VAULT), replies={("GET", ITEM): [item]}
+                )
+                with self.assertRaisesRegex(RuntimeError, "deferred deletion"):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertNotIn(("DELETE", BACKUP_LOCK), calls)
+                self.assert_the_kept_vault_steps_did_not_run(calls, group)
+
+    async def test_an_operator_lock_blocks_cleanup_and_is_not_removed(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for refused, target in (((), group), ((CONTAINER, VAULT), ACCOUNT)):
+            with self.subTest(target=target):
+                calls, arm = self.retained_backup_requests(
+                    group, "Enabled", refused=refused, replies={("DELETE", target): [Response(409)]}
+                )
+                with self.assertRaisesRegex(RuntimeError, "HTTP 409"):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertEqual([r for method, r in calls if method == "DELETE" and "/locks/" in r], [BACKUP_LOCK])
+                self.assertEqual(calls[-1], ("DELETE", target))
+
+    async def test_a_different_lock_id_or_level_stops_cleanup(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for lock_id, level in ((BACKUP_LOCK, "ReadOnly"), (BACKUP_LOCK + "-operator", "CanNotDelete")):
+            with self.subTest(lock_id=lock_id, level=level):
+                lock = {"id": lock_id, "properties": {"level": level}}
+                replies = {("GET", BACKUP_LOCK): [Response(200, json=lock)]}
+                calls, arm = self.retained_backup_requests(
+                    group, "Enabled", refused=(CONTAINER, VAULT), replies=replies
+                )
+                with self.assertRaisesRegex(RuntimeError, "Unexpected lock"):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertEqual(calls[-1], ("GET", BACKUP_LOCK))
+
+    async def test_incomplete_or_unexpected_item_lists_stop_cleanup_before_deletion(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for items in (
+            {"value": [], "nextLink": f"{backup.ARM}{VAULT}/backupProtectedItems?skip=2"},
+            {"value": [{"id": ITEM.replace(VAULT, f"{VAULT}-other"), "properties": {}}]},
+        ):
+            with self.subTest(items=items):
+                replies = {("GET", f"{VAULT}/backupProtectedItems"): [Response(200, json=items)]}
+                calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+                with self.assertRaises(RuntimeError):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertFalse(any(method == "DELETE" for method, _ in calls))
+
+    async def test_a_blocked_item_or_account_delete_cannot_report_cleanup(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for blocked, states in (
+            (ITEM, [{"properties": {"protectionState": "ProtectionStopped"}}]),
+            (ACCOUNT, [{"tags": {"tre_workspace_id": WORKSPACE}}, {"properties": {"provisioningState": "Deleting"}}]),
+        ):
+            with self.subTest(blocked=blocked):
+                replies = {("GET", blocked): [Response(200, json=state) for state in states]}
+                calls, arm = self.retained_backup_requests(
+                    group, "Enabled", refused=(CONTAINER, VAULT), replies=replies
+                )
+                # The first sleep polls the operation. The next waits for the resource state to change.
+                with (
+                    patch.object(backup.asyncio, "sleep", AsyncMock(side_effect=[None, TimeoutError()])),
+                    self.assertRaises(TimeoutError),
+                ):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertEqual(calls[-1], ("GET", blocked))
+                self.assertNotIn(("PATCH", f"{group}/providers/Microsoft.Resources/tags/default"), calls)
 
     def assert_the_kept_vault_steps_did_not_run(self, calls, group):
         self.assertNotIn(("DELETE", ACCOUNT), calls)
@@ -319,7 +469,7 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
     def assert_the_removal_stopped_at(self, calls, group, resource):
         """The change to the resource is the last call. So the lock delete and the kept vault steps did not run."""
         self.assertEqual(calls[-1], ("PATCH" if resource == CONFIG else "DELETE", resource))
-        self.assertNotIn(("DELETE", f"{group}/providers/Microsoft.Authorization/locks/backup"), calls)
+        self.assertNotIn(("DELETE", BACKUP_LOCK), calls)
         self.assert_the_kept_vault_steps_did_not_run(calls, group)
 
     async def test_an_error_that_is_not_a_refusal_fails_the_removal(self):
