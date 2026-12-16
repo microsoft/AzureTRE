@@ -46,6 +46,12 @@ LOCK = (
     "/subscriptions/sub/resourcegroups/rg-tre-ws-1234/providers/Microsoft.Storage/storageAccounts/stgws1234"
     "/providers/Microsoft.Authorization/locks/AzureBackupProtectionLock"
 )
+UNREGISTERED = {
+    "containerName": "storagecontainer;Storage;rg-tre-ws-1234;stgws1234",
+    "registrationStatus": "NotRegistered",
+    "protectionStatus": "NotProtected",
+    "protectedItemsCount": 0,
+}
 INVALID_TYPE = "ERROR: (InvalidResourceType) The resource type could not be found for this API version."
 
 FAKE_AZ = """import json,os,sys
@@ -66,18 +72,38 @@ if command.startswith('backup vault show'):
     if '--query' in args:print(state['vault_owner'])
     sys.exit(0)
 if command.startswith('backup item list'):
-    if 'AzureStorage' in args and state['item'] is not None:
-        print('StorageContainer;storage;rg;stgws1234\\tAzureFileShare;share\\t'+state['item']+'\\t'+str(state['deferred']))
+    if os.environ.get('ITEM_TYPE','AzureStorage') not in args or state['item'] is None:
+        print('[]');sys.exit(0)
+    name='AzureFileShare;share'
+    if 'AzureIaasVM' in args:name='VM;vm'
+    if 'requested' in state:
+        reads=state.get('reads',0)+1
+        state['reads']=reads
+        json.dump(state,open(os.environ['AZ_STATE'],'w'))
+        if reads>int(os.environ.get('STALE_READS',0)):
+            result=os.environ.get('ITEM_RESULT')
+            if result=='error':sys.exit(1)
+            if result=='invalid':print('null');sys.exit(0)
+            if result=='gone':print('[]');sys.exit(0)
+            if result=='other':name='different-item'
+            state['item']='ProtectionStopped'
+            state['deferred']=result=='deferred' or (state['requested']=='true' and result!='stopped')
+    print(json.dumps([dict(name=name,properties=dict(containerName='container',protectionState=state['item'],
+        isScheduledForDeferredDelete=state['deferred']))]))
     sys.exit(0)
 if command.startswith('backup protection disable'):
-    if args[args.index('--delete-backup-data')+1]=='true':state['deferred']=True
-    else:state['item']='ProtectionStopped'
+    if os.environ.get('DISABLE_TIMEOUT'):sys.exit(124)
+    if 'requested' in state:print('OperationInProgress',file=sys.stderr);sys.exit(1)
+    state['requested']=args[args.index('--delete-backup-data')+1]
     json.dump(state,open(os.environ['AZ_STATE'],'w'));sys.exit(0)
 if command.startswith('account show'):print('sub');sys.exit(0)
 if command.startswith('resource show'):
     if not state['account']:print('(ResourceNotFound) The Resource was not found.',file=sys.stderr);sys.exit(1)
+    if 'location' in args:print('westeurope');sys.exit(0)
     if '--query' in args:print(state['account_owner'])
     sys.exit(0)
+if command=='rest --method post' and '/backupStatus?' in args[4]:
+    print(os.environ['BACKUP_STATUS']);sys.exit(0)
 if command.startswith('lock list'):
     import jmespath
     if not state['account']:print('ERROR: (ResourceNotFound) No account',file=sys.stderr);sys.exit(1)
@@ -133,6 +159,7 @@ class RemoveBackupTests(unittest.TestCase):
             "TF_STATE": str(self.folder / "state.txt"),
             "LOCK": LOCK,
             "LOCK_LEVEL": "CanNotDelete",
+            "BACKUP_STATUS": json.dumps(UNREGISTERED),
         }
 
     def run_script(
@@ -319,6 +346,52 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.disables(calls), [delete_backups])
 
+    def test_delayed_item_confirmation_does_not_repeat_the_disable(self):
+        self.env["STALE_READS"] = "2"
+        for delete, kind, outcome in (
+            ("false", "AzureStorage", "stopped"),
+            ("true", "AzureStorage", "deferred"),
+            ("true", "AzureIaasVM", "gone"),
+        ):
+            with self.subTest(delete=delete, outcome=outcome):
+                self.env.update(ITEM_TYPE=kind, ITEM_RESULT=outcome)
+                result, _, calls = self.run_script(delete)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.disables(calls), [delete])
+                reads = [i for i, call in enumerate(calls) if call[:3] == ["backup", "item", "list"] and kind in call]
+                self.assertEqual(len(reads), 4)
+                if delete == "true":
+                    unlock = next(i for i, call in enumerate(calls) if call[:2] == ["lock", "delete"])
+                    self.assertGreater(unlock, reads[-1])
+
+    def test_unconfirmed_item_stops_before_unlock_or_state_changes(self):
+        for delete, outcome in (
+            ("true", "stopped"),
+            ("true", "error"),
+            ("true", "invalid"),
+            ("false", "gone"),
+            ("false", "other"),
+            ("false", "deferred"),
+        ):
+            with self.subTest(delete=delete, outcome=outcome):
+                self.env["ITEM_RESULT"] = outcome
+                result, state, calls = self.run_script(delete)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.disables(calls), [delete])
+                self.assertEqual(len(self.changes(calls)), 1)
+                self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+                self.assertFalse((self.folder / "destroy.txt").exists())
+
+    def test_timeout_does_not_resubmit_a_possibly_accepted_disable(self):
+        self.env["DISABLE_TIMEOUT"] = "1"
+        result, state, calls = self.run_script("true")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timed out", result.stderr)
+        self.assertEqual(self.disables(calls), ["true"])
+        self.assertEqual(len(self.changes(calls)), 1)
+        self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+        self.assertFalse((self.folder / "destroy.txt").exists())
+
     def test_deleted_backups_delete_the_data_of_an_item_that_an_earlier_retain_stopped(self):
         # An earlier delete with retained backups, or an operator, can have stopped the item and kept its data.
         result, _, calls = self.run_script("true", item="ProtectionStopped")
@@ -501,13 +574,76 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
                 self.assertFalse((self.folder / "destroy.txt").exists())
 
-    def test_retention_without_a_vault_leaves_owned_resources_to_terraform(self):
-        for tracked in ([GROUP, *STORAGE, *BACKUP], []):
+    def test_missing_vault_and_tracked_account_remove_only_a_confirmed_stale_backup_lock(self):
+        self.env["LOCK"] = LOCK + "\n" + LOCK.rsplit("/", 1)[0] + "/OperationsHold"
+        result, state, calls = self.run_script("false", vault=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [check] = [call for call in calls if call[:3] == ["rest", "--method", "post"]]
+        self.assertEqual(
+            check[check.index("--url") + 1],
+            "/subscriptions/sub/providers/Microsoft.RecoveryServices/locations/westeurope/backupStatus?api-version=2023-04-01",
+        )
+        account = next(call for call in calls if call[:2] == ["resource", "show"])
+        self.assertEqual(
+            json.loads(check[check.index("--body") + 1]),
+            {
+                "resourceType": "AzureFileShare",
+                "resourceId": account[account.index("--ids") + 1],
+                "poLogicalName": "vm-shared-storage",
+            },
+        )
+        [change] = self.changes(calls)
+        self.assertEqual(change[:4], ["lock", "delete", "--ids", LOCK])
+        self.assertLess(calls.index(check), calls.index(change))
+        self.assertEqual(state, set(STORAGE + OTHER + [GROUP]))
+        self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), state)
+
+    def test_missing_vault_preserves_detached_storage_and_its_locks(self):
+        for tracked in ([], [*BACKUP, *OTHER, "azurerm_storage_account.stg_other"]):
             with self.subTest(tracked=tracked):
                 result, _, calls = self.run_script("false", vault=False, tracked=tracked)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.changes(calls), [])
+                self.assertFalse(any(call[0] in ("lock", "rest") for call in calls))
                 self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(tracked) - set(BACKUP))
+
+    def test_missing_vault_needs_no_registration_check_without_the_backup_lock(self):
+        for lock, level in (("", "CanNotDelete"), (LOCK + "-manual", "CanNotDelete"), (LOCK, "ReadOnly")):
+            with self.subTest(lock=lock, level=level):
+                self.env.update(LOCK=lock, LOCK_LEVEL=level)
+                result, _, calls = self.run_script("false", vault=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any(call[0] == "rest" for call in calls))
+                self.assertEqual(self.changes(calls), [])
+
+    def assert_missing_vault_preserves_lock_and_state(self, **options):
+        result, state, calls = self.run_script("false", vault=False, **options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.changes(calls), [])
+        self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+        self.assertFalse((self.folder / "destroy.txt").exists())
+
+    def test_missing_vault_cannot_unlock_active_or_unverified_storage(self):
+        for response in (
+            UNREGISTERED | {"registrationStatus": "Registered"},
+            UNREGISTERED | {"protectionStatus": "Protected"},
+            UNREGISTERED | {"protectedItemsCount": 1},
+            {key: value for key, value in UNREGISTERED.items() if key != "protectedItemsCount"},
+            UNREGISTERED | {"containerName": "storagecontainer;Storage;other;stgws1234"},
+            UNREGISTERED | {"vaultId": "/another/vault"},
+            UNREGISTERED | {"errorCode": "ServiceUnavailable"},
+            UNREGISTERED | {"acquireStorageAccountLock": "Acquire"},
+            {},
+            None,
+        ):
+            with self.subTest(response=response):
+                self.env["BACKUP_STATUS"] = json.dumps(response) if response is not None else ""
+                self.assert_missing_vault_preserves_lock_and_state()
+
+    def test_missing_vault_stops_before_unlock_on_failed_registration_or_state_read(self):
+        self.assert_missing_vault_preserves_lock_and_state(lookup_errors={"rest --method post": "(Forbidden)"})
+        self.env["TF_FAIL_COMMAND"] = "state list"
+        self.assert_missing_vault_preserves_lock_and_state()
 
     def test_an_unverified_group_stops_uninstall_even_when_the_vault_and_storage_are_gone(self):
         for owner in ("", OTHER_WORKSPACE):

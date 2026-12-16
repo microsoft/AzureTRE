@@ -85,6 +85,31 @@ storage_account_exists() {
   owned_resource_exists "Storage account stgws${short_workspace_id}" az resource show --ids "${storage_account_id}"
 }
 
+# An absent workspace vault does not rule out another vault protecting the account.
+# Check the account registration and item count as well as the workspace share.
+confirm_unregistered_storage() {
+  local region body url
+  if ! region=$(az resource show --ids "${storage_account_id}" --query location --output tsv) ||
+    [[ ! "${region}" =~ ^[a-zA-Z0-9-]+$ ]]; then
+    echo "Error: could not determine the storage account region. Check its Azure Backup registration before retrying." >&2
+    exit 1
+  fi
+  url="/subscriptions/${subscription_id}/providers/Microsoft.RecoveryServices/locations/${region}/backupStatus?api-version=2023-04-01"
+  body=$(jq -cn --arg id "${storage_account_id}" '{resourceType: "AzureFileShare", resourceId: $id, poLogicalName: "vm-shared-storage"}')
+  if ! az rest --method post --url "${url}" --body "${body}" --output json |
+    jq -es --arg container "storagecontainer;storage;${vault_resource_group};${storage_account_id##*/}" '
+      length == 1 and (.[0] |
+        (.containerName | ascii_downcase) == ($container | ascii_downcase) and
+        .registrationStatus == "NotRegistered" and .protectedItemsCount == 0 and
+        .protectionStatus == "NotProtected" and .vaultId == null and
+        .errorCode == null and .errorMessage == null and
+        (.acquireStorageAccountLock == null or .acquireStorageAccountLock == "NotAcquire")
+      )' > /dev/null; then
+    echo "Error: Azure did not confirm that ${storage_account_id} is unregistered and unprotected. Check its backup registration and lock before retrying." >&2
+    exit 1
+  fi
+}
+
 # Azure can return locks at other scopes. Match the level and complete account-level backup lock ID.
 # Leave operator locks in place and let Azure refuse any deletion they prevent.
 remove_backup_lock() {
@@ -96,6 +121,9 @@ remove_backup_lock() {
   fi
   while IFS= read -r lock_id; do
     if [ "${lock_id,,}" == "${backup_lock_id,,}" ]; then
+      if [ "${DELETE_BACKUPS}" != "true" ]; then
+        confirm_unregistered_storage
+      fi
       echo "Deleting resource lock ${lock_id}..."
       if ! az lock delete --ids "${lock_id}" --output none; then
         echo "Error: could not delete lock ${lock_id}. Aborting so the uninstall can be retried." >&2
@@ -159,28 +187,45 @@ fi
 
 backup_management_types=(AzureStorage AzureIaasVM)
 
-stop_protection() {
-  local bmt=$1 items attempt
-  if ! items=$(az backup item list --vault-name "${vault_name}" --resource-group "${vault_resource_group}" \
-    --backup-management-type "${bmt}" \
-    --query "[].[properties.containerName, name, properties.protectionState, properties.isScheduledForDeferredDelete]" --output tsv); then
-    echo "Error: failed to list ${bmt} backup items in vault ${vault_name}. Aborting so the uninstall can be retried." >&2
-    exit 1
+# Only a successful list can confirm that items have gone or entered soft delete.
+# Native item names are scoped to containers.
+backup_items() {
+  local bmt=$1
+  if ! timeout 60 az backup item list --vault-name "${vault_name}" --resource-group "${vault_resource_group}" \
+    --backup-management-type "${bmt}" --output json | jq -ces '
+      if length == 1 and (.[0] | type) == "array" then .[0] else error("Expected a backup item list") end
+      | map(
+          .properties.isScheduledForDeferredDelete as $deferred
+          | if $deferred != null and ($deferred | type) != "boolean" then error("Invalid deferred deletion flag") else . end
+          | [.properties.containerName, .name] as $key
+          | if any($key[]; type != "string" or length == 0) then error("Missing backup item identity") else . end
+          | select($deferred != true)
+          | if (.properties.protectionState | type) != "string" then error("Missing protection state") else . end
+          | {key: $key, stopped: (.properties.protectionState == "ProtectionStopped")}
+        )'; then
+    echo "Error: failed to read ${bmt} backup items in vault ${vault_name}. Check the vault before retrying." >&2
+    return 1
   fi
-  [ -z "${items}" ] && return 0
-  while IFS=$'\t' read -r container_name item_name protection_state deferred_delete; do
-    [ -z "${item_name}" ] && continue
-    # A deleted item waits in soft delete. Skip it, so that the second pass and re-runs stay idempotent.
-    [ "${deferred_delete,,}" == "true" ] && continue
-    # A stopped item keeps its data. Skip it only when the data stays, because an earlier delete
-    # with retained backups or an operator can have stopped it.
-    [ "${protection_state}" == "ProtectionStopped" ] && [ "${delete_backup_data}" != "true" ] && continue
+}
+
+stop_protection() {
+  local bmt=$1 items requested targets container_name item_name attempt
+  items=$(backup_items "${bmt}")
+  # A stopped item still has data, so an explicit delete must also process it.
+  requested=$(jq -c --argjson delete "${delete_backup_data}" \
+    '[.[] | select($delete or (.stopped | not)) | .key] | unique' <<< "${items}")
+  [ "${requested}" != "[]" ] || return 0
+  targets=$(jq -r '.[] | @tsv' <<< "${requested}")
+  while IFS=$'\t' read -r container_name item_name; do
     for attempt in $(seq 1 5); do
       echo "Disabling protection for '${item_name}' (delete-backup-data=${delete_backup_data}, attempt ${attempt})..."
-      if az backup protection disable --vault-name "${vault_name}" --resource-group "${vault_resource_group}" \
+      if timeout 600 az backup protection disable --vault-name "${vault_name}" --resource-group "${vault_resource_group}" \
         --backup-management-type "${bmt}" --container-name "${container_name}" --item-name "${item_name}" \
         --delete-backup-data "${delete_backup_data}" --yes --output none; then
         break
+      elif [ "$?" -eq 124 ]; then
+        echo "Error: disabling protection for '${item_name}' timed out. Check the job before retrying." >&2
+        exit 1
       fi
       if [ "${attempt}" -eq 5 ]; then
         echo "Error: could not disable protection for '${item_name}' after ${attempt} attempts. Aborting so the uninstall can be retried." >&2
@@ -188,7 +233,23 @@ stop_protection() {
       fi
       sleep 15
     done
-  done <<< "${items}"
+  done <<< "${targets}"
+
+  # The CLI can return before the backup job finishes. Poll without repeating an
+  # accepted request. Retention requires the same items to be present and stopped.
+  for attempt in $(seq 1 20); do
+    items=$(backup_items "${bmt}")
+    if jq -e --argjson delete "${delete_backup_data}" --argjson requested "${requested}" '
+      if $delete then length == 0
+      else all(.[]; .stopped) and (($requested - map(.key)) == []) end' <<< "${items}" > /dev/null; then
+      return 0
+    fi
+    if [ "${attempt}" -lt 20 ]; then
+      sleep 15
+    fi
+  done
+  echo "Error: Azure did not confirm the requested ${bmt} backup state. Check the backup jobs before retrying." >&2
+  exit 1
 }
 
 if [ "${vault_present}" == "true" ]; then
@@ -206,9 +267,6 @@ if [ "${vault_present}" == "true" ]; then
   if [ "${DELETE_BACKUPS}" == "true" ] && storage_account_exists; then
     remove_backup_lock
   fi
-  for bmt in "${backup_management_types[@]}"; do
-    stop_protection "${bmt}"
-  done
 fi
 
 pushd terraform > /dev/null
@@ -301,7 +359,11 @@ if [ "${vault_present}" != "true" ]; then
   elif [ "${DELETE_BACKUPS}" == "true" ]; then
     delete_leased_shares
   else
-    echo "Without a vault, Terraform will destroy any workspace storage it still manages."
+    # A previous retain can have detached the account. Never unlock detached storage.
+    tracked=$(terraform state list)
+    if grep -qxF "azurerm_storage_account.stg" <<< "${tracked}"; then
+      remove_backup_lock
+    fi
   fi
   remove_from_state "${backup_resources[@]}"
   popd > /dev/null

@@ -38,6 +38,9 @@ Both flags are updateable, so the choice can be changed on an existing workspace
 The script sets the retained account's default network action to `Deny` with the Azure services bypass for restores, even if local debugging allowed public access.
 It leaves the Azure Backup lock in place. Terraform removes the workspace private endpoints.
 If the vault is already absent, the script checks ownership and Terraform can still destroy the account and group if it manages them.
+In this case, the script leaves an account outside Terraform state locked. For a managed account with an `AzureBackupProtectionLock`, it checks the regional Azure Backup status.
+It removes that lock only if Azure confirms the account is unregistered, has no protected items and the workspace share is unprotected.
+If Azure cannot confirm this, check the account's registration and any other vault protecting it before retrying.
 
 Before uninstalling, agree who will manage the retained data, access and costs. Record the full workspace ID, resource IDs and retention deadline.
 After retention ends, verify ownership and any recovery requirements before removing the backup data, storage and resource group.
@@ -71,6 +74,9 @@ The script deletes any remaining shares before removing stale backup entries fro
 If the group or account has already gone, it also removes the Terraform step that would check locks on the missing account.
 
 If the protection of an item is already stopped with its data kept, a delete with `true` also deletes that data. For example, an operator stopped the backups in the portal, or a delete with `false` failed.
+After Azure accepts a request to stop protection, the script checks the items up to 20 times, waiting 15 seconds between checks.
+For retention, each requested item must still exist with protection stopped. For deletion, items must be absent or scheduled for deferred deletion.
+If confirmation fails or a request times out, check the backup jobs in the vault before retrying the uninstall.
 An interrupted uninstall can leave some or all resources in Terraform state. Check the workspace's state and Azure inventory before retrying or changing the deletion option.
 Terraform will not manage resources already removed from state. Check for remaining resources after the retry.
 
