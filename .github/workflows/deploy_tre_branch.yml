@@ -19,6 +19,21 @@ on: # yamllint disable-line rule:truthy
         type: string
         default: ""
         required: false
+      airlockSeedWorkspaceId:
+        description: Full workspace ID from airlock_upgrade_seed, required for airlock_upgrade_verify
+        type: string
+        default: ""
+        required: false
+      porterSeedWorkspaceId:
+        description: Full workspace ID from porter_upgrade_seed, required for porter_upgrade_verify
+        type: string
+        default: ""
+        required: false
+      removeLegacyAirlockForTre:
+        description: Final v2 test only. Enter the TRE ID to permanently delete its five v1 core accounts and data.
+        type: string
+        default: ""
+        required: false
       environment:
         description: The environment to run this workflow in
         type: environment
@@ -66,6 +81,7 @@ jobs:
     outputs:
       refid: ${{ steps.run-id.outputs.refid }}
       treid: ${{ steps.run-id.outputs.treid }}
+      removeLegacyAirlock: ${{ steps.check-airlock.outputs.confirmed }}
     permissions:
       contents: read
     steps:
@@ -113,6 +129,27 @@ jobs:
           echo "refid=${REFID}" >> "$GITHUB_OUTPUT"
           echo "treid=${TREID}" >> "$GITHUB_OUTPUT"
 
+      - name: Check the legacy Airlock removal target
+        id: check-airlock
+        if: inputs.removeLegacyAirlockForTre != ''
+        env:
+          TARGET_TRE: ${{ inputs.removeLegacyAirlockForTre }}
+          BRANCH_TRE: ${{ steps.run-id.outputs.treid }}
+          SELECTOR: ${{ inputs.e2eTestsCustomSelector }}
+          BUNDLE: ${{ inputs.e2eBundle }}
+          SKIP_DEPLOYMENT: ${{ inputs.skipDeployment }}
+        run: |
+          if [[ "$TARGET_TRE" != "$BRANCH_TRE" || -z "$BRANCH_TRE" ]]; then
+            echo "::error::Legacy Airlock removal requires the exact TRE ID of this branch."
+            exit 1
+          fi
+          if [[ "$SELECTOR" != "airlock and not airlock_validation" ||
+                -n "$BUNDLE" || "$SKIP_DEPLOYMENT" != false ]]; then
+            echo "::error::Use a full branch deployment with only the final Airlock v2 test selection."
+            exit 1
+          fi
+          echo "confirmed=true" >> "$GITHUB_OUTPUT"
+
   run-deploy-tre-not-main:
     name: "Deploy PR"
     if: ${{ github.ref != 'refs/heads/main' }}
@@ -131,6 +168,9 @@ jobs:
       prHeadSha: ${{ github.sha }}
       e2eTestsCustomSelector: ${{ github.event.inputs.e2eTestsCustomSelector }}
       e2eBundle: ${{ inputs.e2eBundle }}
+      airlockSeedWorkspaceId: ${{ inputs.airlockSeedWorkspaceId }}
+      porterSeedWorkspaceId: ${{ inputs.porterSeedWorkspaceId }}
+      removeLegacyAirlock: ${{ needs.prepare-not-main.outputs.removeLegacyAirlock == 'true' }}
       acceptNexusEula: ${{ inputs.acceptNexusEula }}
       runCertificateTestsOnWeekends: ${{ inputs.runCertificateTestsOnWeekends }}
       skipDeployment: ${{ inputs.skipDeployment }}

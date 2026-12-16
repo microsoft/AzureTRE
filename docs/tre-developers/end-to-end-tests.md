@@ -238,6 +238,132 @@ The case does not read this value on FHIR, because the bundle does not set it.
 FHIR from Health 1.0.0 reports `Disabled`, but FHIR from Health 0.3.8 reports `Enabled`, also after a request sets `Disabled`.
 The Health job uses the SQL time limits with its own `HEALTH_VALIDATION_DEADLINE`.
 
+### Backup restore and delete
+
+Set `e2eTestsCustomSelector` to `backup_retention` or `backup_deletion` to run one case of `test_backup_restore.py::test_file_share_restore_and_workspace_delete`.
+Run one case in each workflow run, because each case can take 2 hours. The marker `backup_validation` selects both cases.
+The custom E2E job gives the lifecycle cases of one run a shared deadline, 270 minutes after the job start. So if the time for its clean-up does not remain, a second case stops at its start.
+Each case creates its own workspace with `enable_backup` on, a Guacamole service and a Windows VM.
+The `retain` case sets `delete_backups_on_uninstall` to `false`, and the `delete` case sets it to `true`.
+From the VM, the case makes sure that the host of the workspace file share is private and that the VM identity without a role gets HTTP 403.
+The case then gives the VM identity a temporary Storage File Data Privileged Contributor role on the workspace resource group. The VM writes a file through the Azure Files REST API.
+The role is not on the share, because the Azure Backup delete lock on the storage account also blocks the delete of a role assignment on the share.
+An on-demand Azure Backup job makes a recovery point. The VM changes the file, a restore of that file from the recovery point follows, and the VM reads the original content again.
+The case then deletes the VM, the Guacamole service and the workspace. Each delete must pass.
+After the `delete` case, the workspace resource group must be gone.
+After the `retain` case, the vault must keep the stopped item and its recovery point. The storage account must keep its share with the default network action `Deny`.
+A second restore from the recovery point must pass.
+After the restore check, the test tries to turn off soft delete. It then deletes the protected item, unregisters the container and attempts to delete the vault.
+An install can fail after registering the storage account and before protecting a share.
+Cleanup checks the vault registration against the full storage account ID and unregisters that account even when there are no protected items.
+If the account exists but the vault or its registration is missing, cleanup checks the regional Azure Backup status before making changes.
+It stops unless Azure confirms that the account is unregistered, has no protected items and the workspace share is unprotected.
+For an asynchronous item deletion, the test waits for the operation to finish. It also reads the item until Azure confirms deletion or schedules deferred deletion.
+A failed operation, a timeout or an unconfirmed expiry stops cleanup before storage deletion.
+The test removes only `AzureBackupProtectionLock` on the verified storage account. Other locks can block cleanup.
+
+If Azure deletes the vault, the test deletes the retained resource group.
+If Azure requires soft delete and refuses to delete the vault, the test waits for the storage account to disappear after deleting it.
+It then tags the group with `e2e_delete_after`, the UTC date following the latest confirmed deferred deletion time.
+On or after that date, verify the full workspace ID and check that the protected items have expired before removing the remaining vault and group.
+The retained group can block CI environment teardown.
+
+For a TRE with [customer-managed keys](../tre-templates/workspaces/base.md#customer-managed-keys), record the workspace key and role assignment before teardown.
+The test does not remove these resources from the external key store. Include them in the final inventory and follow the key store's retention policy.
+
+A refusal is HTTP 400 with the error code that Azure gives for the request while soft delete stays on:
+
+- `BMSUserErrorDisablingSoftDeleteStateNotAllowed` for the soft delete change
+- `BMSUserErrorContainerHasDatasources` for the container unregister
+- `BMSUserErrorVaultDeletionNotAllowed` for the vault delete
+
+The step writes the error code of each refusal to the log.
+HTTP 400 with another error code, or without an error code, is not a refusal. It fails the step before the delete of the storage account and before the tag.
+After HTTP 429 or a server error, the step sends the request again, five times at most.
+Any other error fails the step. An accepted delete of the container or the vault that does not end in 10 minutes also fails the step.
+This step runs after the workspace delete, also when the case fails after the workspace install.
+The case owns this step from the time that the API accepts the workspace create. So the step also runs after a failed workspace install, whose clean-up deletes the workspace and keeps its backup resources.
+The step runs only if the API deleted the workspace, so a failed delete stays for diagnosis.
+If the read of the workspace gets a status other than HTTP 200 or HTTP 404, the step fails. The test report then shows the failure.
+The names of the resource group, the vault and the storage account have only the last four characters of the workspace ID. So the step first reads the `tre_workspace_id` tag of these three resources.
+If a resource does not have the tag with the workspace ID of the case, the step fails before its first change.
+If the deadline expires during the workspace delete, the delete continues in the time for clean-up, and this step runs after the delete ends.
+
+### Airlock v1 to v2 move
+
+Set `e2eTestsCustomSelector` to `airlock_migration_validation` to run `test_airlock_migration.py::test_legacy_airlock_workspace_moves_to_v2`.
+The core must have `enable_legacy_airlock` set to `true`, and the test identity must have `WorkspaceOwner` and `AirlockManager` on the manual test workspace application.
+The case follows the steps in [Legacy Airlock Architecture](../azure-tre-overview/airlock-legacy.md#upgrading-to-current-architecture):
+
+1. It creates a Manual workspace with `airlock_version` set to `1`. An import uses the legacy external account and is approved.
+1. It calls `POST /migrations` two times. The workspace keeps `airlock_version` `1`.
+1. With an import draft in progress, a change to `airlock_version` `2` must get HTTP 400. The case then cancels the draft.
+1. The five legacy storage accounts of the workspace must exist with the default network action `Deny`.
+1. The change to `2` must pass. A new import draft must use the consolidated core account and a `-draft` container.
+1. The legacy request keeps its record, its `approved` status and `airlock_version` `1`.
+1. The five legacy storage accounts of the workspace must not exist. So the stored files of the legacy request are deleted, as the docs say.
+1. A change back to `1` must get HTTP 400.
+
+### Airlock upgrade from an earlier release
+
+The two cases in `test_airlock_upgrade.py` follow the procedure in [Legacy Airlock Architecture](../azure-tre-overview/airlock-legacy.md#upgrading-to-current-architecture) with a workspace that an earlier release created. Both cases need the manual test workspace application with `WorkspaceOwner` and `AirlockManager`.
+Use a dedicated test branch and disposable data. Moving the seed to v2 permanently deletes the files in its legacy accounts, including completed requests.
+Leave `removeLegacyAirlockForTre` empty until the optional final deployment. Do not change `ENABLE_LEGACY_AIRLOCK` in the shared `CICD` environment.
+
+1. Make a branch from the tag of the earlier release, for example `v0.29.1`. The current CI and the seed case need files that the earlier release does not have. Copy these parts of the current code to the branch:
+   - `.github`, `.devcontainer`, `devops`, `Makefile` and `requirements.txt`
+   - the deployment scripts in `core/terraform`
+   - `e2e_tests`
+
+   Also add the fix from [#5090](https://github.com/microsoft/AzureTRE/pull/5090), as the note below this list says.
+   Deploy this branch, and set `e2eTestsCustomSelector` to `airlock_upgrade_seed`. The case creates the workspace `E2E Airlock upgrade seed` with an approved legacy import, and keeps it.
+1. Copy the full `AIRLOCK_SEED_WORKSPACE_ID` from the successful seed run's log or JUnit test case properties in `pytest_e2e_other.xml`.
+1. On the same branch, push the current code. Keep the same environment and location with `enable_legacy_airlock` set to `true`.
+   Set `e2eTestsCustomSelector` to `airlock_upgrade_verify` and `airlockSeedWorkspaceId` to the copied UUID. Deploy this commit. The deployment runs `POST /migrations`.
+   Before changing the workspace or scheduling cleanup, the case checks the following properties of the workspace named `E2E Airlock upgrade seed`.
+   - The workspace ID matches the full UUID from the seed run.
+   - The template is `tre-workspace-base`.
+   - The `client_id` is the ID of the manual test workspace application.
+   - The user ID of the workspace is the object ID (`oid` claim) of the test identity.
+
+   If one of these checks fails, the case stops and makes no change to the workspace.
+   The API records the caller of each create and update as the user of a workspace. So do not update the seed workspace with another identity.
+   The case then makes sure that the core legacy accounts still exist and that the workspace has `airlock_version` `1`.
+1. The case upgrades the workspace to the current `tre-workspace-base` version. The legacy workspace accounts must still exist with the default network action `Deny`, and a new legacy import must pass.
+1. The case changes `airlock_version` to `2`. The legacy workspace accounts must not exist, the legacy requests keep their records, and a new import draft must use the v2 core account.
+1. The case deletes the workspace.
+
+#### Optional final deployment without Airlock v1
+
+**This deployment permanently deletes the five legacy core storage accounts and their data.** Re-enabling v1 cannot recover those files.
+Only run this step on the isolated test TRE. Follow the [migration prerequisites](../azure-tre-overview/airlock-legacy.md#upgrading-to-current-architecture).
+
+1. Confirm that `POST /migrations` completed and that no active v1 workspaces remain.
+1. Finish or cancel all in-flight v1 requests. Confirm that no retained legacy files are still required.
+1. Copy the TRE ID from **Preparation** in the successful verification run. Check the branch, environment and location.
+1. Run **Deploy Azure TRE (branch)** on the same branch. Set `e2eTestsCustomSelector` to `airlock and not airlock_validation`.
+   Leave `e2eBundle` empty and `skipDeployment` off. Set `removeLegacyAirlockForTre` to the copied TRE ID.
+1. Check that the legacy core accounts are gone and that the Airlock cases pass on v2.
+
+The workflow checks the target ID and test selection before deployment. The override applies only to this run.
+Later deployments use the environment setting again and can recreate empty legacy accounts.
+
+The `v0.29.1` OHDSI image does not build, because `deb.debian.org` no longer has the Debian 11 security packages. Before you deploy the branch of `v0.29.1`, add the fix from [#5090](https://github.com/microsoft/AzureTRE/pull/5090) to it.
+
+### Porter parameter upgrade from an earlier release
+
+Resource Processor versions before 0.13.10 keep the parameters of each resource as Porter overrides. The two cases in `test_porter_upgrade.py` follow the procedure in [Upgrading Resources Version](../tre-admins/upgrading-resources.md#upgrade-existing-resources-for-document-based-porter-parameters) with resources that an earlier release created. Both cases need the manual test workspace application.
+
+1. Make a branch from the tag of the earlier release, for example `v0.29.1`, with the same parts of the current code as for the Airlock upgrade cases. Deploy this branch, and set `e2eTestsCustomSelector` to `porter_upgrade_seed`. The case creates the workspace `E2E Porter upgrade seed` with a Guacamole service and two Windows VMs. It disables the second VM and keeps all the resources.
+   If polling fails or is cancelled after TRE accepts either VM creation, the case tries to finish polling and remove that VM before workspace cleanup.
+1. Copy the full `PORTER_SEED_WORKSPACE_ID` from the successful seed run's log or JUnit test case properties in `pytest_e2e_other.xml`.
+1. On the same branch, push the current code. Deploy with `e2eTestsCustomSelector` set to `porter_upgrade_verify` and `porterSeedWorkspaceId` set to the copied UUID.
+   The case checks the full ID, template, application and user of `E2E Porter upgrade seed` before any changes or cleanup.
+1. The `stop` action on the first VM must fail with the upgrade-required message. The delete of the second VM must fail with the same message, and the VM must still exist in Azure.
+1. The case upgrades each VM with a `PATCH` of its current template version.
+1. The `stop` and `start` actions must pass. The delete of the second VM must pass, and the VM must not exist in Azure.
+1. The case disables and deletes the workspace. The disable upgrades each child resource, so the delete must pass.
+
 ### Run the branch workflow before merge
 
 1. Push the reviewed changes to a branch in `microsoft/AzureTRE`.

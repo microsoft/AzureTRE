@@ -107,8 +107,8 @@
         "properties": {
           "delete_backups_on_uninstall": {
             "type": "boolean",
-            "title": "Delete Backups on Deletion",
-            "description": "When the workspace is deleted, also delete its backups: the backup containers are unregistered and the Recovery Services Vault (with its recovery points) is deleted. When unchecked, protection is stopped but the vault and its resource group are retained so the backed up data is kept.",
+            "title": "Delete Backups and Live Workspace Storage on Uninstall",
+            "description": "On uninstall, delete the vault, its recovery points and live workspace storage. By default, if the vault exists, protection stops and the vault and entire storage account remain. This keeps the live file share and the unbacked datalake container even before the first recovery point. With customer-managed keys, the key and its identity also remain. If the vault is missing, Terraform can delete storage it still manages.",
             "default": false,
             "updateable": true
           }
