@@ -16,6 +16,7 @@ ENHANCEMENTS:
 * Add a file share backup check. A workspace VM writes a file, Azure Backup makes a recovery point, a restore puts the original file back, and the workspace delete must pass with `delete_backups_on_uninstall` set to `false` or `true`. After a retained-backup delete, the recovery point must still restore. ([#5130](https://github.com/microsoft/AzureTRE/issues/5130))
 
 BUG FIXES:
+* Report a failed workspace or VM delete even when the backup or Porter upgrade test is cancelled at the same time. Cleanup waits for the original operation without starting a second delete. ([#5317](https://github.com/microsoft/AzureTRE/pull/5317))
 * Change the Porter default of the AML compute instance bundle from `Standard_DS2_v3` to `Standard_D2_v3`, the same as its schema. `Standard_DS2_v3` does not exist. (`tre-user-resource-aml-compute-instance` 0.5.16) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 * Make apt on the Guacamole Linux VM use the Ubuntu archive key for the Ubuntu sources from Nexus, and make Nexus get the Ubuntu packages over HTTPS, the same as its other proxies. An upgrade does not change the apt sources of an existing VM. (`tre-service-guacamole-linuxvm` 1.4.10, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5291](https://github.com/microsoft/AzureTRE/issues/5291))
 * Create the network rules of the Gitea storage account together with the account. A separate resource set them after the create and changed them again before the delete. An upgrade removes the separate resource from the Terraform state and keeps the rules.

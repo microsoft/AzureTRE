@@ -197,6 +197,40 @@ class SQLDeadlineTests(unittest.IsolatedAsyncioTestCase):
         # The reserved clean-up waits for the same delete. It does not send a second delete.
         self.assertEqual(events, ["delete start", "delete done", "kept backup"])
 
+    async def test_cancellation_as_an_early_delete_fails_reports_the_failure_once(self):
+        events = []
+
+        async def delete_workspace(caller):
+            events.append("delete")
+            caller.cancel()
+            raise RuntimeError("deleting_failed")
+
+        async def clean_up_parent():
+            events.append("parent")
+
+        async def run():
+            async with lifecycle.sql_lifecycle(True) as owned:
+                owned.own("parent", clean_up_parent)
+                owned.own("/workspaces/ws", delete_workspace, asyncio.current_task())
+                await owned.delete_now("/workspaces/ws")
+
+        with self.budgets(), self.assertRaises(asyncio.CancelledError) as caught:
+            await asyncio.create_task(run())
+        notes = getattr(caught.exception, "__notes__", [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("deleting_failed", notes[0])
+        self.assertIn("/workspaces/ws", notes[0])
+        self.assertEqual(events, ["delete", "parent"])
+
+    async def test_an_early_delete_failure_remains_the_primary_error(self):
+        delete = AsyncMock(side_effect=RuntimeError("deleting_failed"))
+        with self.budgets(), self.assertRaisesRegex(RuntimeError, "deleting_failed") as caught:
+            async with lifecycle.sql_lifecycle(True) as owned:
+                owned.own("/workspaces/ws", delete)
+                await owned.delete_now("/workspaces/ws")
+        self.assertEqual(caught.exception.__notes__, ["SQL validation cleanup failed for /workspaces/ws"])
+        delete.assert_awaited_once()
+
     async def test_job_start_deadline_reduces_work_time(self):
         with patch.dict(os.environ, SQL_VALIDATION_DEADLINE=str(time.time() + 125 * 60)):
             work, finish = lifecycle.lifecycle_deadlines()

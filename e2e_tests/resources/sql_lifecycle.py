@@ -122,7 +122,9 @@ class SQLResources:
         try:
             await asyncio.shield(cleanup)
         finally:
-            if cleanup.done():
+            # Caller cancellation can mask a failure in the same event loop turn.
+            # Let close() observe the failed task without sending another delete.
+            if cleanup.done() and (cleanup.cancelled() or cleanup.exception() is None):
                 self.finalisers.remove(entry)
 
     async def delete(self, resource_path, token):
@@ -177,7 +179,9 @@ async def sql_lifecycle(verify, deadline_variable="SQL_VALIDATION_DEADLINE"):
             failure = original or cancelled
             if failure is not None:
                 for error in failures:
-                    failure.add_note(f"SQL resource cleanup also failed: {error!r}; {error.__notes__}")
+                    # An early delete can itself be the original failure. close() already named the resource.
+                    if error is not failure:
+                        failure.add_note(f"SQL resource cleanup also failed: {error!r}; {error.__notes__}")
             elif failures:
                 raise ExceptionGroup("SQL resource cleanup failed", failures)
             if original is None and cancelled is not None:

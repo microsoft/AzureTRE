@@ -96,8 +96,9 @@ confirm_unregistered_storage() {
   fi
   url="/subscriptions/${subscription_id}/providers/Microsoft.RecoveryServices/locations/${region}/backupStatus?api-version=2023-04-01"
   body=$(jq -cn --arg id "${storage_account_id}" '{resourceType: "AzureFileShare", resourceId: $id, poLogicalName: "vm-shared-storage"}')
+  # Slurp the single status object so an empty response or a second document cannot pass.
   if ! az rest --method post --url "${url}" --body "${body}" --output json |
-    jq -es --arg container "storagecontainer;storage;${vault_resource_group};${storage_account_id##*/}" '
+    jq -e --slurp --arg container "storagecontainer;storage;${vault_resource_group};${storage_account_id##*/}" '
       length == 1 and (.[0] |
         (.containerName | ascii_downcase) == ($container | ascii_downcase) and
         .registrationStatus == "NotRegistered" and .protectedItemsCount == 0 and

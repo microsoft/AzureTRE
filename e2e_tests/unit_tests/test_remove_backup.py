@@ -663,6 +663,7 @@ class RemoveBackupTests(unittest.TestCase):
 
     def test_missing_vault_cannot_unlock_active_or_unverified_storage(self):
         for response in (
+            [UNREGISTERED],
             UNREGISTERED | {"registrationStatus": "Registered"},
             UNREGISTERED | {"protectionStatus": "Protected"},
             UNREGISTERED | {"protectedItemsCount": 1},
@@ -677,6 +678,10 @@ class RemoveBackupTests(unittest.TestCase):
             with self.subTest(response=response):
                 self.env["BACKUP_STATUS"] = json.dumps(response) if response is not None else ""
                 self.assert_missing_vault_preserves_lock_and_state()
+
+    def test_multiple_backup_status_responses_cannot_authorise_deletion(self):
+        self.env["BACKUP_STATUS"] = json.dumps({"registrationStatus": "Registered"}) + "\n" + json.dumps(UNREGISTERED)
+        self.assert_missing_vault_preserves_lock_and_state()
 
     def test_missing_vault_stops_before_unlock_on_failed_registration_or_state_read(self):
         self.assert_missing_vault_preserves_lock_and_state(lookup_errors={"rest --method post": "(Forbidden)"})

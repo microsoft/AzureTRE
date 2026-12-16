@@ -775,13 +775,13 @@ class BackupSetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in resources.finalisers], ["/two"])
 
     async def test_a_failed_early_delete_is_not_sent_again(self):
-        # A failed delete stays for diagnosis, so the reserved clean-up does not send it again.
+        # The reserved cleanup reports the same failure without starting another delete.
         resources = sql_lifecycle.SQLResources(False, sql_lifecycle.asyncio.get_running_loop().time() + 60)
         failed = AsyncMock(side_effect=AssertionError("deleting_failed"))
         resources.own("/one", failed)
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(AssertionError) as caught:
             await resources.delete_now("/one")
-        self.assertEqual(await resources.close(), [])
+        self.assertEqual(await resources.close(), [caught.exception])
         failed.assert_awaited_once()
 
     async def run_case_with_a_failed_setup(self, create, error, token_error=None):
