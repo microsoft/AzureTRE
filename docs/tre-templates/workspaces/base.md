@@ -37,10 +37,8 @@ Both flags are updateable, so the choice can be changed on an existing workspace
 
 The script sets the retained account's default network action to `Deny` with the Azure services bypass for restores, even if local debugging allowed public access.
 It leaves the Azure Backup lock in place. Terraform removes the workspace private endpoints.
-If the vault is already absent, the script checks ownership and Terraform can still destroy the account and group if it manages them.
-In this case, the script leaves an account outside Terraform state locked. For a managed account with an `AzureBackupProtectionLock`, it checks the regional Azure Backup status.
-It removes that lock only if Azure confirms the account is unregistered, has no protected items and the workspace share is unprotected.
-If Azure cannot confirm this, check the account's registration and any other vault protecting it before retrying.
+If the vault is already absent, Terraform can still destroy storage it manages after the checks below.
+The script leaves the lock in place on an account that Terraform no longer manages.
 
 Before uninstalling, agree who will manage the retained data, access and costs. Record the full workspace ID, resource IDs and retention deadline.
 After retention ends, verify ownership and any recovery requirements before removing the backup data, storage and resource group.
@@ -68,7 +66,10 @@ Do not overwrite a different workspace's tag.
 
 Only the Azure error codes `ResourceNotFound` and `ResourceGroupNotFound` confirm absence. After a vault deletion request, the script makes up to 20 attempts.
 If Azure cannot confirm deletion, the script leaves the shares and Terraform state intact. Resolve the lookup or deletion error before retrying.
-An explicit delete removes only `AzureBackupProtectionLock` on the verified account. If another lock blocks deletion, consult its owner.
+Once the vault is absent, the script checks the account's regional Azure Backup status before unlocking or deleting storage, even on retries without a lock.
+Azure must confirm that the account is unregistered, has no protected items and the workspace share is unprotected.
+If Azure cannot confirm this, check the account's registration and any other vault protecting it before retrying.
+The script removes only `AzureBackupProtectionLock` on the verified account. If another lock blocks deletion, consult its owner.
 The script lists all pages of file shares before deleting any share. If a delete fails after vault removal, retry with the same setting.
 The script deletes any remaining shares before removing stale backup entries from Terraform state.
 If the group or account has already gone, it also removes the Terraform step that would check locks on the missing account.

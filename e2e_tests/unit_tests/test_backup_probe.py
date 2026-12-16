@@ -23,6 +23,13 @@ ROOT = Path(__file__).resolve().parents[2]
 VAULT = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd/providers/Microsoft.RecoveryServices/vaults/arsv-tre-ws-abcd"
 ACCOUNT = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd/providers/Microsoft.Storage/storageAccounts/stgwsabcd"
 BACKUP_LOCK = f"{ACCOUNT}/providers/Microsoft.Authorization/locks/AzureBackupProtectionLock"
+BACKUP_STATUS = "/subscriptions/sub/providers/Microsoft.RecoveryServices/locations/westeurope/backupStatus"
+UNREGISTERED = {
+    "containerName": "storagecontainer;Storage;rg-tre-ws-abcd;stgwsabcd",
+    "registrationStatus": "NotRegistered",
+    "protectionStatus": "NotProtected",
+    "protectedItemsCount": 0,
+}
 OPERATION = f"{VAULT}/backupOperations/item-delete"
 CONTAINER = f"{VAULT}/backupFabrics/Azure/protectionContainers/StorageContainer;storage;rg-tre-ws-abcd;stgwsabcd"
 ITEM = f"{CONTAINER}/protectedItems/AzureFileShare;x"
@@ -239,6 +246,8 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
             calls.append((method, resource_id))
             if replies.get((method, resource_id)):
                 return replies[method, resource_id].pop(0)
+            if (method, resource_id) == ("POST", BACKUP_STATUS):
+                return Response(200, json=UNREGISTERED)
             if method == "GET":
                 if resource_id == OPERATION:
                     return Response(200, json={"status": "Succeeded"})
@@ -272,7 +281,10 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
                         },
                     )
                 owner = owners.get(resource_id, WORKSPACE)
-                return Response(200, json={"tags": {"tre_workspace_id": owner}} if owner else {})
+                resource = {"tags": {"tre_workspace_id": owner}} if owner else {}
+                if resource_id == ACCOUNT:
+                    resource["location"] = "westeurope"
+                return Response(200, json=resource)
             if statuses.get(resource_id):
                 return Response(statuses[resource_id].pop(0))
             if resource_id in errors:
@@ -351,8 +363,73 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
         }
         calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
         await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+        self.assertLess(calls.index(("POST", BACKUP_STATUS)), calls.index(("PATCH", CONFIG)))
         self.assertNotIn(("DELETE", CONTAINER), calls)
         self.assertIn(("DELETE", group), calls)
+
+    async def test_a_missing_vault_requires_an_independent_registration_check_before_unlocking(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        replies = {("GET", VAULT): [Response(404)]}
+        calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+        await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+        check = calls.index(("POST", BACKUP_STATUS))
+        self.assertEqual(self.requests[check].url.params["api-version"], backup.BACKUP_API)
+        self.assertEqual(
+            json.loads(self.requests[check].content),
+            {"resourceType": "AzureFileShare", "resourceId": ACCOUNT, "poLogicalName": "vm-shared-storage"},
+        )
+        self.assertEqual(
+            [call for call in calls[check:] if call[0] == "DELETE"], [("DELETE", BACKUP_LOCK), ("DELETE", group)]
+        )
+
+    async def test_another_vault_stops_cleanup_even_without_a_lock(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        other = UNREGISTERED | {"registrationStatus": "Registered", "vaultId": f"{VAULT}-other"}
+        for missing in (VAULT, CONTAINER):
+            for locked in (True, False):
+                with self.subTest(missing=missing, locked=locked):
+                    replies = {
+                        ("GET", missing): [Response(404)],
+                        ("GET", f"{VAULT}/backupProtectedItems"): [Response(200, json={"value": []})],
+                        ("POST", BACKUP_STATUS): [Response(200, json=other)],
+                    }
+                    if not locked:
+                        replies["GET", BACKUP_LOCK] = [Response(404)]
+                    calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+                    with self.assertRaisesRegex(RuntimeError, "unregistered"):
+                        await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                    self.assertEqual([call for call in calls if call[0] != "GET"], [("POST", BACKUP_STATUS)])
+
+    async def test_unknown_or_conflicting_regional_status_stops_cleanup(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for response in (
+            Response(403),
+            Response(200, json=[]),
+            Response(200, json={key: value for key, value in UNREGISTERED.items() if key != "protectedItemsCount"}),
+            Response(200, json=UNREGISTERED | {"protectedItemsCount": False}),
+            Response(200, json=UNREGISTERED | {"protectedItemsCount": 1}),
+            Response(200, json=UNREGISTERED | {"containerName": "storagecontainer;Storage;other;stgwsabcd"}),
+            Response(200, json=UNREGISTERED | {"vaultId": f"{VAULT}-other"}),
+            Response(200, json=UNREGISTERED | {"registrationStatus": "Registered"}),
+            Response(200, json=UNREGISTERED | {"protectionStatus": "Protected"}),
+            Response(200, json=UNREGISTERED | {"errorCode": "ServiceUnavailable"}),
+            Response(200, json=UNREGISTERED | {"acquireStorageAccountLock": "Acquire"}),
+        ):
+            with self.subTest(code=response.status_code, body=response.content):
+                replies = {("GET", VAULT): [Response(404)], ("POST", BACKUP_STATUS): [response]}
+                calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+                with self.assertRaises(RuntimeError):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertEqual([call for call in calls if call[0] != "GET"], [("POST", BACKUP_STATUS)])
+
+    async def test_a_missing_account_region_stops_cleanup_when_the_vault_is_gone(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        account = {"tags": {"tre_workspace_id": WORKSPACE}}
+        replies = {("GET", VAULT): [Response(404)], ("GET", ACCOUNT): [Response(200, json=account)]}
+        calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+        with self.assertRaisesRegex(RuntimeError, "account region"):
+            await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+        self.assertEqual({method for method, _ in calls}, {"GET"})
 
     async def test_an_already_unregistered_account_can_have_a_deferred_item(self):
         group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"

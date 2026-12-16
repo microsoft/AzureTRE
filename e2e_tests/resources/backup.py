@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
+import re
 
 from e2e_tests.resources.sql_probe import ARM
 
@@ -236,6 +237,30 @@ async def delete_file_share_item(arm, item, soft_delete):
             await asyncio.sleep(30)
 
 
+async def confirm_unregistered_storage(arm, account_id, location, container_name):
+    """A missing workspace vault or container does not rule out protection by another vault."""
+    if not isinstance(location, str) or not re.fullmatch(r"[A-Za-z0-9-]+", location):
+        raise RuntimeError("Cannot check Azure Backup registration without the storage account region")
+    subscription_id = account_id.split("/")[2]
+    path = f"/subscriptions/{subscription_id}/providers/Microsoft.RecoveryServices/locations/{location}/backupStatus"
+    body = {"resourceType": "AzureFileShare", "resourceId": account_id, "poLogicalName": SHARE}
+    status = await arm.request("POST", path, BACKUP_API, body=body)
+    if (
+        not isinstance(status, dict)
+        or not isinstance(status.get("containerName"), str)
+        or status["containerName"].lower() != container_name.lower()
+        or status.get("registrationStatus") != "NotRegistered"
+        or status.get("protectionStatus") != "NotProtected"
+        or type(status.get("protectedItemsCount")) is not int
+        or status["protectedItemsCount"] != 0
+        or status.get("vaultId") is not None
+        or status.get("errorCode") is not None
+        or status.get("errorMessage") is not None
+        or status.get("acquireStorageAccountLock") not in (None, "NotAcquire")
+    ):
+        raise RuntimeError(f"Azure did not confirm that {account_id} is unregistered and unprotected")
+
+
 async def remove_retained_backup(arm, workspace_id, group_id, vault_id, account_id):
     """Delete the vault and the resource group that a retained-backup uninstall keeps on purpose."""
     group = await arm.request("GET", group_id, GROUP_API, missing_ok=True)
@@ -249,16 +274,15 @@ async def remove_retained_backup(arm, workspace_id, group_id, vault_id, account_
     for resource_id, resource in ((group_id, group), (vault_id, vault), (account_id, account)):
         if resource is not None and (resource.get("tags") or {}).get("tre_workspace_id") != workspace_id:
             raise AssertionError(f"{resource_id} does not have the tag tre_workspace_id={workspace_id}")
-    vault_kept = False
-    expiries = []
+    # Use the same container name as the registration step in the base workspace's storage.tf.
+    group_name = group_id.rsplit("/", 1)[-1]
+    account_name = account_id.rsplit("/", 1)[-1]
+    container_name = f"StorageContainer;storage;{group_name};{account_name}"
+    container = f"{vault_id}/backupFabrics/Azure/protectionContainers/{container_name}"
+    registration = None
+    items = []
     if vault is not None:
         # A failed install can register the storage account before it protects a share.
-        # Look up the same container as the registration step in the base workspace's storage.tf.
-        group_name = group_id.rsplit("/", 1)[-1]
-        account_name = account_id.rsplit("/", 1)[-1]
-        container = (
-            f"{vault_id}/backupFabrics/Azure/protectionContainers/StorageContainer;storage;{group_name};{account_name}"
-        )
         registration = await arm.request("GET", container, BACKUP_API, missing_ok=True)
         if registration is not None:
             properties = registration.get("properties") or {}
@@ -274,6 +298,12 @@ async def remove_retained_backup(arm, workspace_id, group_id, vault_id, account_
                 raise RuntimeError("Expected a protected item for the workspace storage account")
             if registration is None and item["properties"].get("isScheduledForDeferredDelete") is not True:
                 raise RuntimeError("Missing backup container for a protected file share")
+    if account is not None and registration is None:
+        await confirm_unregistered_storage(arm, account_id, account.get("location"), container_name)
+
+    vault_kept = False
+    expiries = []
+    if vault is not None:
         soft_delete = not await soft_delete_turned_off(arm, vault_id)
         for item in items:
             expiry = await delete_file_share_item(arm, item, soft_delete)

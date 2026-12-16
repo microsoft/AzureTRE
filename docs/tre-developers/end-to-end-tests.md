@@ -256,6 +256,8 @@ A second restore from the recovery point must pass.
 After the restore check, the test tries to turn off soft delete. It then deletes the protected item, unregisters the container and attempts to delete the vault.
 An install can fail after registering the storage account and before protecting a share.
 Cleanup checks the vault registration against the full storage account ID and unregisters that account even when there are no protected items.
+If the account exists but the vault or its registration is missing, cleanup checks the regional Azure Backup status before making changes.
+It stops unless Azure confirms that the account is unregistered, has no protected items and the workspace share is unprotected.
 For an asynchronous item deletion, the test waits for the operation to finish. It also reads the item until Azure confirms deletion or schedules deferred deletion.
 A failed operation, a timeout or an unconfirmed expiry stops cleanup before storage deletion.
 The test removes only `AzureBackupProtectionLock` on the verified storage account. Other locks can block cleanup.

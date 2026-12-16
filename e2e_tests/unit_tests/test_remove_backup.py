@@ -84,6 +84,8 @@ if command.startswith('backup item list'):
             result=os.environ.get('ITEM_RESULT')
             if result=='error':sys.exit(1)
             if result=='invalid':print('null');sys.exit(0)
+            if result=='empty':sys.exit(0)
+            if result=='multiple':print('[] []');sys.exit(0)
             if result=='gone':print('[]');sys.exit(0)
             if result=='other':name='different-item'
             state['item']='ProtectionStopped'
@@ -300,7 +302,11 @@ class RemoveBackupTests(unittest.TestCase):
         self.assertTrue(
             calls[share][4].endswith("/shares/vm-shared-storage?api-version=2023-05-01&$include=leased-snapshots")
         )
-        self.assertGreater(share, vault)
+        [check] = [i for i, call in enumerate(calls) if call[:3] == ["rest", "--method", "post"]]
+        [unlock] = [i for i, call in enumerate(calls) if call[:2] == ["lock", "delete"]]
+        self.assertLess(vault, check)
+        self.assertLess(check, unlock)
+        self.assertLess(unlock, share)
 
     def test_paginated_share_listing_uses_the_owned_account_and_deletes_every_share(self):
         self.env["SHARE_PAGES"] = json.dumps([["first-share"], ["vm-shared-storage", "other-share"]])
@@ -369,6 +375,8 @@ class RemoveBackupTests(unittest.TestCase):
             ("true", "stopped"),
             ("true", "error"),
             ("true", "invalid"),
+            ("true", "empty"),
+            ("true", "multiple"),
             ("false", "gone"),
             ("false", "other"),
             ("false", "deferred"),
@@ -607,14 +615,44 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertFalse(any(call[0] in ("lock", "rest") for call in calls))
                 self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(tracked) - set(BACKUP))
 
-    def test_missing_vault_needs_no_registration_check_without_the_backup_lock(self):
+    def test_missing_vault_checks_registration_even_without_a_backup_lock(self):
         for lock, level in (("", "CanNotDelete"), (LOCK + "-manual", "CanNotDelete"), (LOCK, "ReadOnly")):
             with self.subTest(lock=lock, level=level):
                 self.env.update(LOCK=lock, LOCK_LEVEL=level)
                 result, _, calls = self.run_script("false", vault=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(any(call[0] == "rest" for call in calls))
+                self.assertIn(["rest", "--method", "post"], [call[:3] for call in calls])
                 self.assertEqual(self.changes(calls), [])
+
+    def test_another_vault_blocks_storage_deletion_with_or_without_a_lock(self):
+        self.env["BACKUP_STATUS"] = json.dumps(
+            UNREGISTERED | {"registrationStatus": "Registered", "protectedItemsCount": 1, "vaultId": "/another/vault"}
+        )
+        for delete, vault in (("true", True), ("true", False), ("false", False)):
+            for lock in (LOCK, ""):
+                with self.subTest(delete=delete, vault=vault, lock=lock):
+                    self.env["LOCK"] = lock
+                    result, state, calls = self.run_script(delete, vault=vault, item=None)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("unregistered and unprotected", result.stderr)
+                    self.assertNotIn(["lock", "delete"], [call[:2] for call in calls])
+                    self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
+                    self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+                    self.assertFalse((self.folder / "destroy.txt").exists())
+
+    def test_partial_state_cannot_bypass_registration_before_group_or_share_destroy(self):
+        for address in (GROUP, "azapi_resource.shared_storage"):
+            with self.subTest(address=address):
+                result, state, calls = self.run_script(
+                    "false",
+                    vault=False,
+                    tracked=[*BACKUP, address],
+                    lookup_errors={"rest --method post": "(Forbidden)"},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.changes(calls), [])
+                self.assertEqual(state, set(BACKUP + [address]))
+                self.assertFalse((self.folder / "destroy.txt").exists())
 
     def assert_missing_vault_preserves_lock_and_state(self, **options):
         result, state, calls = self.run_script("false", vault=False, **options)
@@ -710,6 +748,7 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertIn("could not be deleted", result.stderr)
                 self.assertIn(error or "ServiceUnavailable", result.stderr)
                 self.assertEqual(len(self.deletes(calls, "Microsoft.RecoveryServices/vaults")), 20)
+                self.assertNotIn(["lock", "delete"], [call[:2] for call in calls])
                 self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
                 self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
                 self.assertFalse((self.folder / "destroy.txt").exists())

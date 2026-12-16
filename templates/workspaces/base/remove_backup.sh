@@ -121,9 +121,6 @@ remove_backup_lock() {
   fi
   while IFS= read -r lock_id; do
     if [ "${lock_id,,}" == "${backup_lock_id,,}" ]; then
-      if [ "${DELETE_BACKUPS}" != "true" ]; then
-        confirm_unregistered_storage
-      fi
       echo "Deleting resource lock ${lock_id}..."
       if ! az lock delete --ids "${lock_id}" --output none; then
         echo "Error: could not delete lock ${lock_id}. Aborting so the uninstall can be retried." >&2
@@ -191,8 +188,9 @@ backup_management_types=(AzureStorage AzureIaasVM)
 # Native item names are scoped to containers.
 backup_items() {
   local bmt=$1
+  # jq --slurp wraps the CLI array. Reject an empty response or multiple documents.
   if ! timeout 60 az backup item list --vault-name "${vault_name}" --resource-group "${vault_resource_group}" \
-    --backup-management-type "${bmt}" --output json | jq -ces '
+    --backup-management-type "${bmt}" --output json | jq -ce --slurp '
       if length == 1 and (.[0] | type) == "array" then .[0] else error("Expected a backup item list") end
       | map(
           .properties.isScheduledForDeferredDelete as $deferred
@@ -263,10 +261,6 @@ if [ "${vault_present}" == "true" ]; then
   for bmt in "${backup_management_types[@]}"; do
     stop_protection "${bmt}"
   done
-  # Keep the lock that protects snapshots on a retained account.
-  if [ "${DELETE_BACKUPS}" == "true" ] && storage_account_exists; then
-    remove_backup_lock
-  fi
 fi
 
 pushd terraform > /dev/null
@@ -346,8 +340,6 @@ if [ "${vault_present}" == "true" ] && [ "${DELETE_BACKUPS}" == "true" ]; then
   # Recheck ownership after waiting for Azure to delete the vault.
   account_present=true
   storage_account_exists || account_present=false
-elif [ "${vault_present}" != "true" ] && [ "${account_present}" == "true" ] && [ "${DELETE_BACKUPS}" == "true" ]; then
-  remove_backup_lock
 fi
 
 if [ "${vault_present}" != "true" ]; then
@@ -357,12 +349,19 @@ if [ "${vault_present}" != "true" ]; then
     # The destroy provisioner would list locks on the missing account, even if its group is gone.
     backup_resources+=("${lock_wait}")
   elif [ "${DELETE_BACKUPS}" == "true" ]; then
+    # Check after vault deletion and on retries, even if there is no lock.
+    confirm_unregistered_storage
+    remove_backup_lock
     delete_leased_shares
   else
     # A previous retain can have detached the account. Never unlock detached storage.
     tracked=$(terraform state list)
     if grep -qxF "azurerm_storage_account.stg" <<< "${tracked}"; then
+      confirm_unregistered_storage
       remove_backup_lock
+    elif grep -qxF -e "azurerm_resource_group.ws" -e "azapi_resource.shared_storage" <<< "${tracked}"; then
+      # Terraform can still delete the whole group or the share.
+      confirm_unregistered_storage
     fi
   fi
   remove_from_state "${backup_resources[@]}"
