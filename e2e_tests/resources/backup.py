@@ -252,25 +252,40 @@ async def remove_retained_backup(arm, workspace_id, group_id, vault_id, account_
     vault_kept = False
     expiries = []
     if vault is not None:
-        soft_delete = not await soft_delete_turned_off(arm, vault_id)
-        containers = set()
-        for item in await file_share_items(arm, vault_id):
-            container, kind, _ = item["id"].rsplit("/", 2)
-            if kind.lower() != "protecteditems" or not container.lower().startswith(
-                f"{vault_id}/backupFabrics/".lower()
+        # A failed install can register the storage account before it protects a share.
+        # Look up the same container as the registration step in the base workspace's storage.tf.
+        group_name = group_id.rsplit("/", 1)[-1]
+        account_name = account_id.rsplit("/", 1)[-1]
+        container = (
+            f"{vault_id}/backupFabrics/Azure/protectionContainers/StorageContainer;storage;{group_name};{account_name}"
+        )
+        registration = await arm.request("GET", container, BACKUP_API, missing_ok=True)
+        if registration is not None:
+            properties = registration.get("properties") or {}
+            if (
+                (registration.get("id") or "").lower() != container.lower()
+                or (properties.get("sourceResourceId") or "").lower() != account_id.lower()
+                or properties.get("registrationStatus") != "Registered"
             ):
-                raise RuntimeError("Expected a protected item in the test vault")
+                raise RuntimeError("Expected a registered backup container for the workspace storage account")
+        items = await file_share_items(arm, vault_id)
+        for item in items:
+            if item["id"].rsplit("/", 1)[0].lower() != f"{container}/protectedItems".lower():
+                raise RuntimeError("Expected a protected item for the workspace storage account")
+            if registration is None and item["properties"].get("isScheduledForDeferredDelete") is not True:
+                raise RuntimeError("Missing backup container for a protected file share")
+        soft_delete = not await soft_delete_turned_off(arm, vault_id)
+        for item in items:
             expiry = await delete_file_share_item(arm, item, soft_delete)
             if expiry is not None:
                 expiries.append(expiry)
-            containers.add(container)
-        for container in containers:
+        if registration is not None:
             if soft_delete:
                 # The workspace delete unregisters the container before the vault delete, also with soft delete on.
                 await delete_if_azure_allows(arm, container, 10, CONTAINER_UNREGISTER_REFUSED)
-                continue
-            await arm.request("DELETE", container, BACKUP_API, missing_ok=True)
-            await wait_until_gone(arm, container, BACKUP_API, 15)
+            else:
+                await arm.request("DELETE", container, BACKUP_API, missing_ok=True)
+                await wait_until_gone(arm, container, BACKUP_API, 15)
         if soft_delete:
             vault_kept = not await delete_if_azure_allows(arm, vault_id, 10, VAULT_DELETE_REFUSED)
             if vault_kept and not expiries:

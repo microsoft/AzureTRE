@@ -14,8 +14,8 @@ set -o nounset
 #       leased snapshots, then let Terraform destroy the workspace (including its
 #       resource group).
 #   delete_backups_on_uninstall=false - stop protection but keep the recovery points,
-#       then remove the vault, its resource group, the backup resources and the storage
-#       that the recovery points need from the Terraform state so they are retained.
+#       then remove the vault, its resource group, the backup resources and the entire
+#       storage account from state. This keeps live data even before the first backup.
 
 MGMT_RESOURCE_GROUP_NAME=$1
 MGMT_STORAGE_ACCOUNT_NAME=$2
@@ -111,19 +111,21 @@ remove_backup_lock() {
 # of the workspace storage account together with its leased snapshots.
 delete_leased_shares() {
   local shares_url share_names share
-  # A URL without a host uses the Resource Manager endpoint of the current cloud.
-  shares_url="${storage_account_id}/fileServices/default/shares"
-  if ! share_names=$(az rest --method get --url "${shares_url}?api-version=2023-05-01" --query "value[].name" --output tsv); then
+  # The management-plane CLI follows nextLink. Finish listing every page before deleting any share.
+  if ! share_names=$(az storage share-rm list --storage-account "${storage_account_id}" --query "[].name" --output tsv); then
     echo "Error: failed to list the file shares of the workspace storage account. Aborting so the uninstall can be retried." >&2
     exit 1
   fi
-  for share in ${share_names}; do
+  # A URL without a host uses the Resource Manager endpoint of the current cloud.
+  shares_url="${storage_account_id}/fileServices/default/shares"
+  while IFS= read -r share; do
+    [ -n "${share}" ] || continue
     echo "Deleting file share ${share} with its leased snapshots..."
     if ! az rest --method delete --url "${shares_url}/${share}?api-version=2023-05-01&\$include=leased-snapshots" --output none; then
       echo "Error: could not delete file share ${share}. Aborting so the uninstall can be retried." >&2
       exit 1
     fi
-  done
+  done <<< "${share_names}"
 }
 
 # Return 0 only if Azure answers that it does not find the vault. Return 1 if the vault exists,
@@ -139,18 +141,20 @@ vault_is_gone() {
 
 # Porter runs Terraform destroy after this script succeeds. Verify the group and account
 # even if the vault is gone, as Terraform can still manage both resources after a failed delete.
-if ! owned_resource_exists "Resource group ${vault_resource_group}" az group show --name "${vault_resource_group}"; then
-  echo "Workspace resource group ${vault_resource_group} was not found - no backup resources to remove."
-  exit 0
-fi
-account_present=true
-storage_account_exists || account_present=false
-vault_present=true
-if owned_resource_exists "Recovery Services Vault ${vault_name}" az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}"; then
-  echo "Recovery Services Vault ${vault_name} found in resource group ${vault_resource_group}."
+account_present=false
+vault_present=false
+if owned_resource_exists "Resource group ${vault_resource_group}" az group show --name "${vault_resource_group}"; then
+  if storage_account_exists; then
+    account_present=true
+  fi
+  if owned_resource_exists "Recovery Services Vault ${vault_name}" az backup vault show --name "${vault_name}" --resource-group "${vault_resource_group}"; then
+    vault_present=true
+    echo "Recovery Services Vault ${vault_name} found in resource group ${vault_resource_group}."
+  else
+    echo "Recovery Services Vault ${vault_name} was not found - no backup items to stop."
+  fi
 else
-  vault_present=false
-  echo "Recovery Services Vault ${vault_name} was not found - no backup items to stop."
+  echo "Workspace resource group ${vault_resource_group} was not found. Checking for stale backup resources in Terraform state."
 fi
 
 backup_management_types=(AzureStorage AzureIaasVM)
@@ -205,15 +209,6 @@ if [ "${vault_present}" == "true" ]; then
   for bmt in "${backup_management_types[@]}"; do
     stop_protection "${bmt}"
   done
-elif [ "${account_present}" == "true" ]; then
-  # An earlier delete can have removed the vault and then failed on a leased share snapshot.
-  if [ "${DELETE_BACKUPS}" == "true" ]; then
-    remove_backup_lock
-    delete_leased_shares
-  else
-    echo "Without a vault, Terraform will destroy any workspace storage it still manages."
-  fi
-  exit 0
 fi
 
 pushd terraform > /dev/null
@@ -259,17 +254,11 @@ remove_from_state() {
   done
 }
 
-if [ "${vault_present}" != "true" ]; then
-  # Both the vault and account are gone. The destroy provisioner would still list
-  # locks on the missing account, which can fail with ResourceNotFound.
-  remove_from_state "${lock_wait}"
-  popd > /dev/null
-elif [ "${DELETE_BACKUPS}" == "true" ]; then
+if [ "${vault_present}" == "true" ] && [ "${DELETE_BACKUPS}" == "true" ]; then
   # Unregister the backup containers and delete the vault (retried because the
   # unregister can briefly return CloudInternalError), then let Terraform destroy the
   # rest of the workspace including its resource group.
   vault_url="https://management.azure.com/subscriptions/${subscription_id}/resourceGroups/${vault_resource_group}/providers/Microsoft.RecoveryServices/vaults/${vault_name}?api-version=2025-08-01"
-  vault_deleted="false"
   for _ in $(seq 1 20); do
     for bmt in "${backup_management_types[@]}"; do
       for container in $(az backup container list --vault-name "${vault_name}" --resource-group "${vault_resource_group}" \
@@ -283,27 +272,40 @@ elif [ "${DELETE_BACKUPS}" == "true" ]; then
     # A read that fails for a reason other than 'not found' does not show that the vault is
     # gone. The loop then continues, so the shares and the Terraform state stay as they are.
     if vault_is_gone; then
-      vault_deleted="true"
+      vault_present=false
       echo "Recovery Services Vault ${vault_name} deleted."
       break
     fi
     sleep 15
   done
-  if [ "${vault_deleted}" != "true" ]; then
+  if [ "${vault_present}" == "true" ]; then
     echo "Error: Recovery Services Vault ${vault_name} could not be deleted." >&2
     if [ -n "${vault_show_error}" ]; then
       echo "The last read of the vault failed, so Azure did not confirm the delete: ${vault_show_error}" >&2
     fi
     exit 1
   fi
-  if storage_account_exists; then
+  # Recheck ownership after waiting for Azure to delete the vault.
+  account_present=true
+  storage_account_exists || account_present=false
+elif [ "${vault_present}" != "true" ] && [ "${account_present}" == "true" ] && [ "${DELETE_BACKUPS}" == "true" ]; then
+  remove_backup_lock
+fi
+
+if [ "${vault_present}" != "true" ]; then
+  # A retry can start after vault deletion but before share or state cleanup. Only forget
+  # the backup resources once any requested share deletion has succeeded.
+  if [ "${account_present}" != "true" ]; then
+    # The destroy provisioner would list locks on the missing account, even if its group is gone.
+    backup_resources+=("${lock_wait}")
+  elif [ "${DELETE_BACKUPS}" == "true" ]; then
     delete_leased_shares
   else
-    backup_resources+=("${lock_wait}")
+    echo "Without a vault, Terraform will destroy any workspace storage it still manages."
   fi
   remove_from_state "${backup_resources[@]}"
   popd > /dev/null
-  echo "Vault deleted. Terraform will destroy the remaining workspace resources, including the resource group."
+  echo "Vault absent. Terraform will destroy the remaining workspace resources it manages."
 else
   # The network rules keep their values when Terraform stops their management. With local
   # debugging on, the default action is Allow. So set Deny before the removal from the state.

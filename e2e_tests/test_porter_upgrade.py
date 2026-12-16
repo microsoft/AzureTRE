@@ -171,8 +171,11 @@ async def test_seed_resources_with_legacy_overrides(verify, request):
         token = await get_workspace_owner_token(workspace_id, verify)
         service_path, _ = await create_or_get_test_workpace_service(workspace_path, token, "", verify)
         endpoint = f"/api{service_path}/{strings.API_USER_RESOURCES}"
-        await post_resource(vm_payload(ACTION_VM), endpoint, token, verify)
-        uninstall_path, _ = await post_resource(vm_payload(UNINSTALL_VM), endpoint, token, verify)
+        # Recover an accepted VM install before workspace cleanup starts the cascading disable.
+        await post_resource(vm_payload(ACTION_VM), endpoint, token, verify, cleanup_failed_create=True)
+        uninstall_path, _ = await post_resource(
+            vm_payload(UNINSTALL_VM), endpoint, token, verify, cleanup_failed_create=True
+        )
         # The earlier Resource Processor runs the disable as an upgrade with overrides, so the overrides stay.
         await post_resource({"isEnabled": False}, f"/api{uninstall_path}", token, verify, method="PATCH")
         LOGGER.info("Seed workspace %s has a Guacamole service and two Windows VMs", workspace_id)

@@ -85,7 +85,12 @@ if command.startswith('lock list'):
     print('\\n'.join(jmespath.search(args[args.index('--query')+1],locks)));sys.exit(0)
 if command.startswith('storage account update') and state['update_fails']:
     print('(AuthorizationFailed) The client has no authorization.',file=sys.stderr);sys.exit(1)
-if args[:3]==['rest','--method','get'] and '/fileServices/default/shares' in args[4]:print('vm-shared-storage');sys.exit(0)
+if command=='storage share-rm list':
+    pages=json.loads(os.environ.get('SHARE_PAGES','[["vm-shared-storage"]]'))
+    for page in pages:
+        if page is None:print('Failed to read next page',file=sys.stderr);sys.exit(1)
+        for name in page:print(name)
+    sys.exit(0)
 if args[:3]==['rest','--method','delete'] and '/fileServices/default/shares/' in args[4] and state['share_locked']:
     print('ERROR: (ScopeLocked) A lock prevents this deletion.',file=sys.stderr);sys.exit(1)
 if args[:3]==['rest','--method','delete'] and 'Microsoft.RecoveryServices/vaults' in args[4]:
@@ -100,6 +105,8 @@ sys.exit(0)
 FAKE_TERRAFORM = """import os,sys
 path=os.environ['TF_STATE']
 items=open(path).read().split()
+if ' '.join(sys.argv[1:])==os.environ.get('TF_FAIL_COMMAND'):
+    print('Terraform state operation failed',file=sys.stderr);sys.exit(1)
 if sys.argv[1:3]==['state','list']:print('\\n'.join(items))
 elif sys.argv[1:3]==['state','rm']:open(path,'w').write('\\n'.join(i for i in items if i!=sys.argv[3]))
 elif sys.argv[1:]==['destroy']:open('destroy.txt','w').write('\\n'.join(items))
@@ -191,6 +198,26 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertEqual(check["exec"]["command"], "./remove_backup.sh")
                 self.assertIn("terraform", destroy)
 
+    def test_workspace_forms_and_bundles_explain_live_data_retention_by_default(self):
+        option = "delete_backups_on_uninstall"
+        for bundle in ("base", "unrestricted", "airlock-import-review"):
+            with self.subTest(bundle=bundle):
+                directory = ROOT / "templates/workspaces" / bundle
+                manifest = yaml.safe_load((directory / "porter.yaml").read_text())
+                schema = json.loads((directory / "template_schema.json").read_text())
+                [parameter] = [p for p in manifest["parameters"] if p["name"] == option]
+                [field] = [
+                    rule["then"]["properties"][option]
+                    for rule in schema["allOf"]
+                    if option in rule.get("then", {}).get("properties", {})
+                ]
+                self.assertIs(field["default"], False)
+                self.assertIs(parameter["default"], False)
+                self.assertIn("live", field["title"].lower())
+                self.assertEqual(field["description"], parameter["description"])
+                for detail in ("live file share", "unbacked datalake container", "before the first recovery point"):
+                    self.assertIn(detail, field["description"])
+
     @staticmethod
     def deletes(calls, part):
         return [
@@ -248,14 +275,34 @@ class RemoveBackupTests(unittest.TestCase):
         )
         self.assertGreater(share, vault)
 
-    def test_the_share_requests_have_no_resource_manager_host(self):
-        # A URL without a host uses the Resource Manager endpoint of the cloud that the Azure CLI uses.
-        result, _, calls = self.run_script("true")
+    def test_paginated_share_listing_uses_the_owned_account_and_deletes_every_share(self):
+        self.env["SHARE_PAGES"] = json.dumps([["first-share"], ["vm-shared-storage", "other-share"]])
+        result, _, calls = self.run_script("true", vault=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        urls = [call[4] for call in calls if call[0] == "rest" and "/fileServices/default/shares" in call[4]]
-        self.assertEqual(len(urls), 2)
-        for url in urls:
-            self.assertTrue(url.startswith("/subscriptions/sub/resourceGroups/rg-tre-ws-1234/"), url)
+        account = (
+            "/subscriptions/sub/resourceGroups/rg-tre-ws-1234/providers/Microsoft.Storage/storageAccounts/stgws1234"
+        )
+        [listing] = [call for call in calls if call[:3] == ["storage", "share-rm", "list"]]
+        self.assertEqual(listing[listing.index("--storage-account") + 1], account)
+        self.assertEqual(listing[listing.index("--query") + 1], "[].name")
+        self.assertNotIn("--max-items", listing)
+        # Hostless delete URLs use the Resource Manager endpoint of the current cloud.
+        self.assertEqual(
+            [calls[i][4] for i in self.deletes(calls, "/fileServices/default/shares/")],
+            [
+                f"{account}/fileServices/default/shares/{share}?api-version=2023-05-01&$include=leased-snapshots"
+                for share in ("first-share", "vm-shared-storage", "other-share")
+            ],
+        )
+
+    def test_failed_later_page_stops_before_share_deletion_or_state_removal(self):
+        self.env["SHARE_PAGES"] = json.dumps([["first-share"], None])
+        result, state, calls = self.run_script("true", vault=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Failed to read next page", result.stderr)
+        self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
+        self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
+        self.assertFalse((self.folder / "destroy.txt").exists())
 
     @staticmethod
     def disables(calls):
@@ -297,15 +344,39 @@ class RemoveBackupTests(unittest.TestCase):
         result, state, calls = self.run_script("false", item=None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.disables(calls), [])
+        self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
         self.assertEqual(state, set(OTHER))
         self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(OTHER))
 
-    def test_a_repeated_delete_without_a_vault_still_deletes_the_shares(self):
-        # An earlier delete can have deleted the vault and then failed on a leased share snapshot.
-        result, _, calls = self.run_script("true", vault=False)
+    def test_a_repeated_delete_without_a_vault_finishes_share_and_state_cleanup(self):
+        # The first attempt deletes the vault, but the leased share cannot be deleted.
+        result, tracked, _ = self.run_script("true", share_locked=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(json.loads((self.folder / "az.json").read_text())["vault"])
+        self.assertEqual(tracked, set(BACKUP + STORAGE + OTHER + [GROUP]))
+        self.assertFalse((self.folder / "destroy.txt").exists())
+
+        result, state, calls = self.run_script("true", vault=False, tracked=tracked)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.deletes(calls, "/fileServices/default/shares/")), 1)
         self.assertIn(["lock", "list"], [call[:2] for call in calls])
+        self.assertEqual(self.deletes(calls, "Microsoft.RecoveryServices/vaults"), [])
+        self.assertEqual(state, set(STORAGE + OTHER + [GROUP]))
+        self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), state)
+
+    def test_partial_state_cleanup_can_resume_after_a_failed_state_command(self):
+        self.env["TF_FAIL_COMMAND"] = f"state rm {BACKUP[2]}"
+        result, tracked, _ = self.run_script("true", vault=False, account=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Terraform state operation failed", result.stderr)
+        self.assertFalse((self.folder / "destroy.txt").exists())
+        self.assertEqual(tracked, set(BACKUP[2:] + STORAGE + OTHER + [GROUP]))
+
+        del self.env["TF_FAIL_COMMAND"]
+        result, state, _ = self.run_script("true", vault=False, account=False, tracked=tracked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state, set(STORAGE + OTHER + [GROUP]) - {LOCK_WAIT})
+        self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), state)
 
     @staticmethod
     def changes(calls):
@@ -368,9 +439,10 @@ class RemoveBackupTests(unittest.TestCase):
         )
         for vault in (True, False):
             with self.subTest(vault=vault):
-                result, _, calls = self.run_script("true", vault=vault, share_locked=True)
+                result, state, calls = self.run_script("true", vault=vault, share_locked=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ScopeLocked", result.stderr)
+                self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
                 self.assertEqual([call[3] for call in calls if call[:2] == ["lock", "delete"]], [LOCK])
                 self.assertFalse((self.folder / "destroy.txt").exists())
 
@@ -430,12 +502,12 @@ class RemoveBackupTests(unittest.TestCase):
                 self.assertFalse((self.folder / "destroy.txt").exists())
 
     def test_retention_without_a_vault_leaves_owned_resources_to_terraform(self):
-        for tracked in ([GROUP, *STORAGE], []):
+        for tracked in ([GROUP, *STORAGE, *BACKUP], []):
             with self.subTest(tracked=tracked):
                 result, _, calls = self.run_script("false", vault=False, tracked=tracked)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.changes(calls), [])
-                self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(tracked))
+                self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), set(tracked) - set(BACKUP))
 
     def test_an_unverified_group_stops_uninstall_even_when_the_vault_and_storage_are_gone(self):
         for owner in ("", OTHER_WORKSPACE):
@@ -450,13 +522,27 @@ class RemoveBackupTests(unittest.TestCase):
                     self.assertIn(GROUP, state)
                     self.assertFalse((self.folder / "destroy.txt").exists())
 
-    def test_confirmed_group_absence_needs_no_backup_changes(self):
+    def test_confirmed_group_absence_removes_only_stale_backup_and_lock_wait_addresses(self):
         error = "ERROR: (ResourceGroupNotFound) Resource group 'rg-tre-ws-1234' could not be found.\nCode: ResourceGroupNotFound"
-        result, state, calls = self.run_script("true", tracked=[], lookup_errors={"group show": error})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(state, set())
+        for tracked in ([], [LOCK_WAIT], BACKUP + STORAGE + OTHER + [GROUP]):
+            for delete in ("true", "false"):
+                with self.subTest(delete=delete, tracked=tracked):
+                    result, state, calls = self.run_script(delete, tracked=tracked, lookup_errors={"group show": error})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(state, set(tracked) - set(BACKUP) - {LOCK_WAIT})
+                    self.assertEqual(self.changes(calls), [])
+                    self.assertNotIn(["lock", "list"], [call[:2] for call in calls])
+                    self.assertEqual(set((self.folder / "destroy.txt").read_text().split()), state)
+
+    def test_missing_group_and_unreadable_state_stop_before_destroy(self):
+        self.env["TF_FAIL_COMMAND"] = "state list"
+        error = "ERROR: (ResourceGroupNotFound) Resource group 'rg-tre-ws-1234' could not be found."
+        result, state, calls = self.run_script("true", lookup_errors={"group show": error})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Terraform state operation failed", result.stderr)
+        self.assertEqual(state, set(BACKUP + STORAGE + OTHER + [GROUP]))
         self.assertEqual(self.changes(calls), [])
-        self.assertEqual((self.folder / "destroy.txt").read_text(), "")
+        self.assertFalse((self.folder / "destroy.txt").exists())
 
     def test_unknown_initial_reads_do_not_prove_absence(self):
         for command, error in (
@@ -506,10 +592,11 @@ class RemoveBackupTests(unittest.TestCase):
         for vault in (True, False):
             for delete_backups in ("false", "true"):
                 with self.subTest(vault=vault, delete_backups=delete_backups):
-                    result, _, calls = self.run_script(delete_backups, vault=vault, account=False)
+                    result, state, calls = self.run_script(delete_backups, vault=vault, account=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(self.deletes(calls, "/fileServices/default/shares/"), [])
                     self.assertNotIn(["lock", "list"], [call[:2] for call in calls])
+                    self.assertTrue(set(BACKUP).isdisjoint(state))
                     self.assertNotIn(LOCK_WAIT, (self.folder / "destroy.txt").read_text().split())
                     self.assertEqual(
                         len(self.deletes(calls, "Microsoft.RecoveryServices/vaults")),

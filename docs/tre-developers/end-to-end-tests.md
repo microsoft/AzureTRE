@@ -254,6 +254,8 @@ After the `delete` case, the workspace resource group must be gone.
 After the `retain` case, the vault must keep the stopped item and its recovery point. The storage account must keep its share with the default network action `Deny`.
 A second restore from the recovery point must pass.
 After the restore check, the test tries to turn off soft delete. It then deletes the protected item, unregisters the container and attempts to delete the vault.
+An install can fail after registering the storage account and before protecting a share.
+Cleanup checks the vault registration against the full storage account ID and unregisters that account even when there are no protected items.
 For an asynchronous item deletion, the test waits for the operation to finish. It also reads the item until Azure confirms deletion or schedules deferred deletion.
 A failed operation, a timeout or an unconfirmed expiry stops cleanup before storage deletion.
 The test removes only `AzureBackupProtectionLock` on the verified storage account. Other locks can block cleanup.
@@ -351,6 +353,7 @@ The `v0.29.1` OHDSI image does not build, because `deb.debian.org` no longer has
 Resource Processor versions before 0.13.10 keep the parameters of each resource as Porter overrides. The two cases in `test_porter_upgrade.py` follow the procedure in [Upgrading Resources Version](../tre-admins/upgrading-resources.md#upgrade-existing-resources-for-document-based-porter-parameters) with resources that an earlier release created. Both cases need the manual test workspace application.
 
 1. Make a branch from the tag of the earlier release, for example `v0.29.1`, with the same parts of the current code as for the Airlock upgrade cases. Deploy this branch, and set `e2eTestsCustomSelector` to `porter_upgrade_seed`. The case creates the workspace `E2E Porter upgrade seed` with a Guacamole service and two Windows VMs. It disables the second VM and keeps all the resources.
+   If polling fails or is cancelled after TRE accepts either VM creation, the case tries to finish polling and remove that VM before workspace cleanup.
 1. Copy the full `PORTER_SEED_WORKSPACE_ID` from the successful seed run's log or JUnit test case properties in `pytest_e2e_other.xml`.
 1. On the same branch, push the current code. Deploy with `e2eTestsCustomSelector` set to `porter_upgrade_verify` and `porterSeedWorkspaceId` set to the copied UUID.
    The case checks the full ID, template, application and user of `E2E Porter upgrade seed` before any changes or cleanup.

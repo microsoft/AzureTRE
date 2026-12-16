@@ -28,8 +28,8 @@ When `enable_backup` is set (the default) the base workspace deploys a Recovery 
 
 | `delete_backups_on_uninstall` | Behaviour on workspace deletion |
 | ----------------------------- | ------------------------------- |
-| `false` (default) | **Retain the backups.** If the vault exists, the script stops protection and removes the vault, backup resources, resource group and storage account from Terraform state. File share recovery points depend on snapshots in that account. The entire account stays, including the live share and the `datalake` container, even before the first recovery point. Azure Files backup does not protect the container. |
-| `true` | **Delete the backups.** The script stops protection, deletes backup data, unregisters the containers and deletes the vault. Once Azure confirms the vault is gone, the script deletes the shares with their leased snapshots. This bypasses soft delete retention for those snapshots. Terraform then destroys the remaining resources it manages. |
+| `false` (default) | **Keep backups and live data.** If the vault exists, the script stops protection and removes the vault, backup resources, resource group and storage account from Terraform state. File share recovery points depend on snapshots in that account. The entire account stays, including the live share and the `datalake` container, even before the first recovery point. Azure Files backup does not protect the container. |
+| `true` | **Delete backups and live data.** The script stops protection, deletes backup data, unregisters the containers and deletes the vault. Once Azure confirms the vault is gone, the script deletes the shares with their leased snapshots. This bypasses soft delete retention for those snapshots. Terraform then destroys the remaining resources it manages. |
 
 Both flags are updateable, so the choice can be changed on an existing workspace before it is deleted.
 
@@ -66,6 +66,9 @@ Do not overwrite a different workspace's tag.
 Only the Azure error codes `ResourceNotFound` and `ResourceGroupNotFound` confirm absence. After a vault deletion request, the script makes up to 20 attempts.
 If Azure cannot confirm deletion, the script leaves the shares and Terraform state intact. Resolve the lookup or deletion error before retrying.
 An explicit delete removes only `AzureBackupProtectionLock` on the verified account. If another lock blocks deletion, consult its owner.
+The script lists all pages of file shares before deleting any share. If a delete fails after vault removal, retry with the same setting.
+The script deletes any remaining shares before removing stale backup entries from Terraform state.
+If the group or account has already gone, it also removes the Terraform step that would check locks on the missing account.
 
 If the protection of an item is already stopped with its data kept, a delete with `true` also deletes that data. For example, an operator stopped the backups in the portal, or a delete with `false` failed.
 An interrupted uninstall can leave some or all resources in Terraform state. Check the workspace's state and Azure inventory before retrying or changing the deletion option.

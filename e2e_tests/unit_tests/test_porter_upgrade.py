@@ -1,6 +1,8 @@
 """Check the order and the checks of the Porter upgrade cases without Azure."""
 
+import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -197,6 +199,47 @@ class PorterUpgradeTests(unittest.IsolatedAsyncioTestCase):
             await upgrade.test_seed_resources_with_legacy_overrides(True, self.request)
         self.assertEqual(self.events[-1], "delete-workspace")
         self.assertEqual(self.request.node.user_properties, [])
+
+    async def test_cancelled_vm_install_recovers_the_child_before_workspace_cleanup(self):
+        for name, vm_path in VMS.items():
+            self.events.clear()
+
+            def handle(request):
+                vm = json.loads(request.content)["properties"]["display_name"]
+                return Response(
+                    202,
+                    headers={"Location": f"/api{VMS[vm]}/operations/install"},
+                    json={"operation": {"resourceId": vm, "resourcePath": VMS[vm]}},
+                )
+
+            async def poll(client, endpoint, token):
+                if endpoint == f"/api{vm_path}/operations/install":
+                    if "cancel-poll" not in self.events:
+                        self.events.append("cancel-poll")
+                        raise asyncio.CancelledError
+                    self.events.append("install-finished")
+                return True, "deployed", "", ""
+
+            async def delete(endpoint, *args, **kwargs):
+                self.events.append(f"delete {endpoint}")
+
+            with (
+                self.subTest(vm=name),
+                patch.object(helpers.config, "TRE_URL", "https://tre.example.test"),
+                patch.object(upgrade, "post_resource", resource.post_resource),
+                patch.object(
+                    resource, "AsyncClient", side_effect=lambda **_: AsyncClient(transport=MockTransport(handle))
+                ),
+                patch.object(resource, "install_done", poll),
+                patch.object(resource, "disable_and_delete_resource", delete),
+            ):
+                with self.assertRaises(asyncio.CancelledError):
+                    await upgrade.test_seed_resources_with_legacy_overrides(True, self.request)
+                self.assertEqual(
+                    self.events,
+                    ["service", "cancel-poll", "install-finished", f"delete /api{vm_path}", "delete-workspace"],
+                )
+                self.assertEqual(self.request.node.user_properties, [])
 
     async def test_verify_follows_the_documented_order(self):
         self.seed()

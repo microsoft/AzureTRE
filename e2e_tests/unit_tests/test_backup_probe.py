@@ -24,13 +24,13 @@ VAULT = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd/providers/Microsoft.Re
 ACCOUNT = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd/providers/Microsoft.Storage/storageAccounts/stgwsabcd"
 BACKUP_LOCK = f"{ACCOUNT}/providers/Microsoft.Authorization/locks/AzureBackupProtectionLock"
 OPERATION = f"{VAULT}/backupOperations/item-delete"
-ITEM = f"{VAULT}/backupFabrics/Azure/protectionContainers/StorageContainer;storage;rg;stgwsabcd/protectedItems/AzureFileShare;x"
+CONTAINER = f"{VAULT}/backupFabrics/Azure/protectionContainers/StorageContainer;storage;rg-tre-ws-abcd;stgwsabcd"
+ITEM = f"{CONTAINER}/protectedItems/AzureFileShare;x"
 PROBE_ID = "0123456789abcdef0123456789abcdef"
 WORKSPACE = "00000000-0000-0000-0000-00000000abcd"
 # The names of the group, the vault and the account have only the last four characters of the workspace ID.
 OTHER_WORKSPACE = "11111111-1111-1111-1111-11111111abcd"
 CONFIG = f"{VAULT}/backupconfig/vaultconfig"
-CONTAINER = ITEM.split("/protectedItems/")[0]
 # The error code of the HTTP 400 that Azure gives for each change while soft delete stays on.
 REFUSALS = {
     CONFIG: "BMSUserErrorDisablingSoftDeleteStateNotAllowed",
@@ -263,6 +263,14 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
                     )
                 if ("DELETE", resource_id) in calls:
                     return Response(404, json={"error": {"code": "ResourceNotFound"}})
+                if resource_id == CONTAINER:
+                    return Response(
+                        200,
+                        json={
+                            "id": CONTAINER.lower(),
+                            "properties": {"registrationStatus": "Registered", "sourceResourceId": ACCOUNT.lower()},
+                        },
+                    )
                 owner = owners.get(resource_id, WORKSPACE)
                 return Response(200, json={"tags": {"tre_workspace_id": owner}} if owner else {})
             if statuses.get(resource_id):
@@ -289,9 +297,9 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
 
         await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
         deletes = [resource for method, resource in calls if method == "DELETE"]
-        # The removal reads the group, the vault and the account before its first change.
-        self.assertEqual(calls[:4], [("GET", group), ("GET", VAULT), ("GET", ACCOUNT), ("PATCH", CONFIG)])
-        change = self.requests[3]
+        # Verify resource and container ownership before the first change.
+        self.assertEqual(calls[:4], [("GET", group), ("GET", VAULT), ("GET", ACCOUNT), ("GET", CONTAINER)])
+        change = self.requests[calls.index(("PATCH", CONFIG))]
         self.assertEqual(change.url.params["api-version"], backup.BACKUP_API)
         self.assertEqual(json.loads(change.content), {"properties": {"softDeleteFeatureState": "Disabled"}})
         self.assertEqual(
@@ -322,6 +330,64 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
                 group,
             ],
         )
+
+    async def test_a_failed_install_can_leave_a_registration_without_a_protected_share(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        for soft_delete in ("Enabled", "Disabled"):
+            with self.subTest(soft_delete=soft_delete):
+                replies = {("GET", f"{VAULT}/backupProtectedItems"): [Response(200, json={"value": []})]}
+                calls, arm = self.retained_backup_requests(group, soft_delete, replies=replies)
+                await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertEqual(
+                    [r for method, r in calls if method == "DELETE"], [CONTAINER, VAULT, BACKUP_LOCK, group]
+                )
+                self.assertEqual(calls[calls.index(("DELETE", CONTAINER)) + 1], ("GET", CONTAINER))
+
+    async def test_a_missing_registration_without_items_needs_no_unregister(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        replies = {
+            ("GET", CONTAINER): [Response(404)],
+            ("GET", f"{VAULT}/backupProtectedItems"): [Response(200, json={"value": []})],
+        }
+        calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+        await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+        self.assertNotIn(("DELETE", CONTAINER), calls)
+        self.assertIn(("DELETE", group), calls)
+
+    async def test_an_already_unregistered_account_can_have_a_deferred_item(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+        item = {"id": ITEM, "properties": {"isScheduledForDeferredDelete": True}}
+        replies = {
+            ("GET", CONTAINER): [Response(404)],
+            ("GET", f"{VAULT}/backupProtectedItems"): [Response(200, json={"value": [item]})],
+        }
+        calls, arm = self.retained_backup_requests(group, "Enabled", refused=(VAULT,), replies=replies)
+        await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+        self.assertNotIn(("DELETE", ITEM), calls)
+        self.assertNotIn(("DELETE", CONTAINER), calls)
+        self.assertEqual(json.loads(self.requests[-1].content)["properties"]["tags"]["e2e_delete_after"], "2030-04-13")
+
+    async def test_an_unverified_registration_stops_before_any_change(self):
+        group = "/subscriptions/sub/resourceGroups/rg-tre-ws-abcd"
+
+        def registration(identifier=CONTAINER, status="Registered", source=ACCOUNT):
+            properties = {"registrationStatus": status, "sourceResourceId": source}
+            return Response(200, json={"id": identifier, "properties": properties})
+
+        for response in (
+            Response(403),
+            Response(404),  # The vault still lists an active protected share.
+            registration(source=None),
+            registration(status="Registering"),
+            registration(source=f"{ACCOUNT}-other"),
+            registration(identifier=f"{CONTAINER}-other"),
+        ):
+            with self.subTest(registration=response.content):
+                replies = {("GET", CONTAINER): [response]}
+                calls, arm = self.retained_backup_requests(group, "Enabled", replies=replies)
+                with self.assertRaises(RuntimeError):
+                    await backup.remove_retained_backup(arm, WORKSPACE, group, VAULT, ACCOUNT)
+                self.assertEqual({method for method, _ in calls}, {"GET"})
 
     async def test_a_vault_that_keeps_soft_delete_stays_with_a_delete_date(self):
         # Azure can refuse to delete a vault with soft-deleted data.
@@ -434,6 +500,7 @@ class AzureBackupTests(unittest.IsolatedAsyncioTestCase):
         for items in (
             {"value": [], "nextLink": f"{backup.ARM}{VAULT}/backupProtectedItems?skip=2"},
             {"value": [{"id": ITEM.replace(VAULT, f"{VAULT}-other"), "properties": {}}]},
+            {"value": [{"id": ITEM.replace(CONTAINER, f"{CONTAINER}-other"), "properties": {}}]},
         ):
             with self.subTest(items=items):
                 replies = {("GET", f"{VAULT}/backupProtectedItems"): [Response(200, json=items)]}
