@@ -12,7 +12,7 @@ if [ -z "$GITEA_USERNAME" ]; then
 fi
 
 # The admin commands contain secrets. The script hides them in the Gitea output.
-su gitea -s /bin/bash -c "bash /configure_gitea_admin.sh"
+su-exec git bash /configure_gitea_admin.sh
 # Exit status 10 means that the OIDC settings changed. Gitea reads them only at its start.
 # When Gitea stops, the image stops the container, and App Service starts it again.
 if [ $? -eq 10 ]; then
