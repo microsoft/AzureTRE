@@ -31,6 +31,7 @@ resource "azurerm_linux_web_app" "gitea" {
 
   app_settings = {
     WEBSITES_PORT                       = "3000"
+    WEBSITES_CONTAINER_START_TIME_LIMIT = "1800"
     WEBSITES_ENABLE_APP_SERVICE_STORAGE = false
 
     GITEA_USERNAME = "giteaadmin"

@@ -37,6 +37,7 @@ resource "azurerm_linux_web_app" "gitea" {
 
   app_settings = {
     WEBSITES_PORT                                    = "3000"
+    WEBSITES_CONTAINER_START_TIME_LIMIT              = "1800"
     WEBSITES_ENABLE_APP_SERVICE_STORAGE              = true
     GITEA_USERNAME                                   = "giteaadmin"
     GITEA_PASSWD                                     = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.gitea_password.id})"
