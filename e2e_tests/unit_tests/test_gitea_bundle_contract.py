@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ START_SCRIPT = ROOT / "templates/workspace_services/gitea/docker/configure_gitea
 ADMIN_SCRIPT = ROOT / "templates/workspace_services/gitea/docker/configure_gitea_admin.sh"
 SHARED_DOCKERFILE = ROOT / "templates/shared_services/gitea/docker/Dockerfile"
 SHARED_ADMIN_SCRIPT = ROOT / "templates/shared_services/gitea/docker/configure_gitea_admin.sh"
+MIGRATE_SCRIPT = ROOT / "templates/workspace_services/gitea/gitea_migrate_repo.sh"
 SECRETS = ("GITEA_PASSWD", "GITEA_OPENID_CLIENT_SECRET")
 
 
@@ -47,6 +49,67 @@ OIDC_ENVIRONMENT = {
 
 
 class GiteaBundleContractTests(unittest.TestCase):
+    def test_mysql_collation_is_consistent_for_both_services(self):
+        for service in ("shared_services", "workspace_services"):
+            terraform = ROOT / "templates" / service / "gitea/terraform"
+            database = (terraform / "mysql.tf").read_text()
+            webapp = (terraform / "gitea-webapp.tf").read_text()
+            with self.subTest(service=service):
+                self.assertRegex(database, r'charset\s*=\s*"utf8mb4"')
+                self.assertRegex(database, r'collation\s*=\s*"utf8mb4_bin"')
+                self.assertIn("ignore_changes = [charset, collation]", database)
+                self.assertRegex(webapp, r'GITEA__database__CHARSET_COLLATION\s*=\s*"utf8mb4_bin"')
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is required by the migration helper")
+    def test_migration_creates_scoped_token_and_rejects_bad_responses(self):
+        for response, curl_status, success in (
+            ('{"sha1":"example-token"}', 0, True),
+            ('{"sha1":null}', 0, False),
+            ('{"message":"denied"}', 22, False),
+        ):
+            with self.subTest(response=response), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)
+                for name, body in {
+                    "az": """
+case "$*" in
+  "keyvault secret list"*) echo false ;;
+  "keyvault secret show"*) echo '{"value":"example-password"}' ;;
+  "keyvault secret set"*) touch "$TEST_DIR/stored" ;;
+esac
+""",
+                    "curl": """
+printf '%s\\n' "$@" >> "$TEST_DIR/curl-args"
+case "$*" in
+  */tokens*) printf '%s\\n' "$TOKEN_RESPONSE"; exit "$CURL_STATUS" ;;
+  *) echo '{}' ;;
+esac
+""",
+                }.items():
+                    stub = path / name
+                    stub.write_text("#!/bin/bash\n" + body)
+                    stub.chmod(0o755)
+                result = subprocess.run(
+                    ["bash", str(MIGRATE_SCRIPT), "-t", "example", "-g", "https://github.com/example/repo"],
+                    env={
+                        **os.environ,
+                        "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}",
+                        "TEST_DIR": folder,
+                        "TOKEN_RESPONSE": response,
+                        "CURL_STATUS": str(curl_status),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                args = (path / "curl-args").read_text()
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+                self.assertEqual((path / "stored").exists(), success)
+                self.assertIn('"write:repository"', args)
+                self.assertIn('"write:user"', args)
+                if success:
+                    self.assertEqual(args.count("Authorization: token example-token"), 2)
+                    self.assertNotIn("access_token=", args)
+
     def test_share_uses_resource_manager(self):
         # With storage_account_name, the provider uses the file endpoint. The TRE firewall blocks it
         # before the private endpoint exists and after Terraform deletes the private endpoint.
