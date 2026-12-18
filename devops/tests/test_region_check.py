@@ -35,6 +35,13 @@ if "-json" in sys.argv:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         (root / "provider").write_text(str(os.getpid()))
         (root / "ready").touch()
+        if os.environ.get("SURVIVING_PROVIDER"):
+            deadline = time.monotonic() + 10
+            while not (root / "release").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            sys.exit(0)
+    elif os.environ.get("SURVIVING_PROVIDER"):
+        sys.exit(0)
 else:
     (root / "ready").touch()
 time.sleep(10)
@@ -148,7 +155,7 @@ class RegionCheckTests(unittest.TestCase):
             self.azure.request.assert_called_once_with(self.route + runner.GROUP_API, method="DELETE")
             self.assertFalse(self.directory.exists())
 
-    def exercise_process_group(self, *, workflow):
+    def exercise_process_group(self, *, workflow, surviving_provider=False):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -165,7 +172,7 @@ class RegionCheckTests(unittest.TestCase):
                 self.assertTrue((root / "ready").exists())
                 if not workflow:
                     raise KeyboardInterrupt
-                timeout = 0.05
+                timeout = 3 if surviving_provider else 0.05
             return wait(process, timeout)
 
         def verify_stopped(*args, **kwargs):
@@ -191,7 +198,9 @@ class RegionCheckTests(unittest.TestCase):
                 RUNNER_TEMP=str(root),
                 GITHUB_RUN_ID="34",
                 GITHUB_RUN_ATTEMPT="1",
+                APPROVED_ATTEMPT="1",
                 GITHUB_REPOSITORY_ID="12",
+                SURVIVING_PROVIDER="yes" if surviving_provider else "",
                 AZURE_CLIENT_ID="fake",
                 AZURE_SUBSCRIPTION_ID=self.azure.subscription,
                 CI_VM_SKU="Standard_B2s_v2",
@@ -202,6 +211,28 @@ class RegionCheckTests(unittest.TestCase):
             patch.object(ci, "Azure", return_value=self.azure),
             patch.object(ci, "inspect_region", return_value=True),
         ):
+            if surviving_provider:
+                flow = ci.Workflow("uksouth")
+                self.azure.get.side_effect = [None, {"value": [{"properties": {"provisioningState": "Succeeded"}}]}]
+                with patch.object(ci, "cleanup") as recovery:
+                    try:
+                        # Keep the provider alive until both deletion paths have refused to proceed.
+                        with patch.object(runner, "time", wraps=time) as clock:
+                            clock.sleep.return_value = None
+                            with self.assertRaisesRegex(ci.CleanupError, "processes stopped"):
+                                flow.run("deploy")
+                            self.assertEqual(flow.process.read_text(), (root / "group").read_text())
+                            with self.assertRaisesRegex(ci.CleanupError, "processes stopped"):
+                                ci.Workflow("uksouth").recover()
+                        self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Unconfirmed")
+                        cleanup.assert_not_called()
+                        recovery.assert_not_called()
+                    finally:
+                        (root / "release").touch()
+                    ci.Workflow("uksouth").recover()
+                    recovery.assert_called_once()
+                self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Verified absent")
+                return
             if workflow:
                 flow = ci.Workflow("uksouth")
                 flow.run("deploy")
@@ -220,6 +251,9 @@ class RegionCheckTests(unittest.TestCase):
 
     def test_workflow_timeout_kills_surviving_provider_before_cleanup(self):
         self.exercise_process_group(workflow=True)
+
+    def test_recovery_waits_for_provider_even_after_clean_cli_exit(self):
+        self.exercise_process_group(workflow=True, surviving_provider=True)
 
     def test_existing_group_never_reused(self):
         with self.assertRaisesRegex(RuntimeError, "reuse"):

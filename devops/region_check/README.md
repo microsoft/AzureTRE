@@ -39,8 +39,8 @@ The two capacity modes support Azure public cloud (`AzureCloud`) only. They use 
 Use `ci-location` for the configured location or choose a specific region. Both `UK South` and `uksouth` select UK South.
 
 Each region gets a separate job. By default, the jobs run one at a time within a dispatch.
-Select **parallel** or add `-f parallel=true` to check up to two regions at once.
-In `deploy` mode, two regions can incur charges at the same time. Jobs for the same region cannot overlap.
+Select **parallel** or add `-f parallel=true` to check regions in pairs.
+Both regions in a pair can incur charges at the same time. Jobs for the same region cannot overlap.
 
 The **TRE capacity results** summary lists regions that passed first. A green tick requires all ten resources,
 a confirmed VM instance and verified group deletion. A read-only check cannot earn a green tick.
@@ -49,11 +49,11 @@ Each regional job uploads its report before setting the job status. Blocked chec
 in the Actions sidebar. The other regions continue, and the combined summary still runs.
 In read-only mode, a successful job means that no known blocker was found.
 
-Before each deployment job can allocate resources, it uploads a marker containing only the region code.
-The checker pairs markers and reports by region and attempt across all attempts of the same run.
-An unconfirmed cleanup or missing report stops further allocations. A running job in the current attempt
-can still be preparing its report. A second job can start alongside it when parallel checks are enabled.
-Jobs already running finish their own cleanup.
+Each batch contains one region or a pair of regions. Both jobs in a pair share one cleanup check before either can start.
+The next batch waits until every job in the previous batch finishes, including any cleanup retries.
+Each deployment job uploads a marker containing the region code before it can allocate resources.
+The checker matches markers and reports by region and attempt across all attempts of the same run.
+An unconfirmed cleanup or missing report stops the next batch from deploying.
 The workflow requests 31 days of retention for markers and sanitised reports, subject to repository limits.
 The workflow keeps Terraform state, raw diagnostics and subscription details out of these public reports.
 
@@ -61,7 +61,7 @@ If the runner survives an interruption, it signs in again and retries outstandin
 A lost runner or forced cancellation can still leave resources behind.
 In that case, look for the group with the `workflow_run` tag matching
 `<repository ID>-<run ID>-<run attempt>` and follow the ownership checks below.
-For a fresh multi-region report, rerun all jobs together.
+Rerun all jobs together. Rerunning a single regional job cannot reuse a previous attempt's cleanup check.
 
 ## Check a subscription
 

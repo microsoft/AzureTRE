@@ -35,6 +35,7 @@ class RegionWorkflowTests(unittest.TestCase):
             "GITHUB_REPOSITORY_ID": "12",
             "GITHUB_RUN_ID": "34",
             "GITHUB_RUN_ATTEMPT": "1",
+            "APPROVED_ATTEMPT": "1",
             "GITHUB_OUTPUT": str(self.root / "output"),
             "RUNNER_TEMP": temporary.name,
             "AZURE_CLIENT_ID": "mock-client",
@@ -56,7 +57,9 @@ class RegionWorkflowTests(unittest.TestCase):
             os.environ, REGION="ci-location", CI_LOCATION=" UK South ", MORE_REGIONS="North Europe, uksouth"
         ):
             ci.main("regions")
-        self.assertEqual((self.root / "output").read_text().strip(), 'regions=["uksouth", "northeurope"]')
+        output = dict(line.split("=", 1) for line in (self.root / "output").read_text().splitlines())
+        self.assertEqual(json.loads(output["regions"]), ["uksouth", "northeurope"])
+        self.assertEqual(json.loads(output["batches"]), ["uksouth", "northeurope"])
         for value in ("", "../secret", "uksouth\nnew=value", "uk\nsouth", "uksouth\r\n", "uksouth;echo"):
             with self.assertRaises(ValueError):
                 ci.regions("none", value, "")
@@ -126,24 +129,33 @@ class RegionWorkflowTests(unittest.TestCase):
         report.parent.mkdir()
         return report
 
-    def test_parallel_probe_requires_an_active_sibling_in_the_same_attempt(self):
+    def test_parallel_dispatch_runs_fixed_pairs_then_a_final_single_region(self):
+        with patch.dict(os.environ, PARALLEL="true", MORE_REGIONS="swedencentral,northeurope"):
+            ci.main("regions")
+        output = dict(line.split("=", 1) for line in (self.root / "output").read_text().splitlines())
+        self.assertEqual(json.loads(output["batches"]), ["uksouth,swedencentral", "northeurope"])
+        for batch in ("", "uksouth,swedencentral,northeurope", "uk/south"):
+            with patch.dict(os.environ, BATCH_REGIONS=batch), self.assertRaises(ValueError):
+                ci.main("batch")
+
+    def test_single_marker_without_report_blocks_even_current_attempt(self):
         previous = self.root / "previous-capacity"
         previous.mkdir()
         # A single marker is extracted without an artifact directory.
         (previous / "first-1.started").write_text("first")
-        snapshot = self.root / "active-capacity"
-        snapshot.write_text("TRE capacity / firstwest\n")
         self.assertFalse(ci.prior_cleanup_confirmed(previous))
-        snapshot.write_text("TRE capacity / first\n")
-        self.assertTrue(ci.prior_cleanup_confirmed(previous))
-        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
-            self.assertFalse(ci.prior_cleanup_confirmed(previous))
+
+    def test_rerunning_a_regional_job_alone_cannot_reuse_an_earlier_approval(self):
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2", MODE="deploy"), patch.object(ci, "deploy") as deploy:
+            ci.main("probe")
+            deploy.assert_not_called()
+            with self.assertRaises(SystemExit):
+                ci.main("verdict")
 
     def test_rerun_cannot_hide_an_earlier_unresolved_probe(self):
         first = self.previous_probe("uksouth", 1)
         second = self.previous_probe("uksouth", 2)
         second.write_text('{"cleanup":"Verified absent"}')
-        (self.root / "active-capacity").write_text("TRE capacity / uksouth\n")
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
             previous = self.root / "previous-capacity"
             self.assertFalse(ci.prior_cleanup_confirmed(previous))
@@ -156,12 +168,23 @@ class RegionWorkflowTests(unittest.TestCase):
 
     def test_earlier_failed_probe_can_continue_only_after_verified_cleanup(self):
         report = self.previous_probe("first", 1)
+        second = self.previous_probe("second", 1)
+        second.write_text('{"cleanup":"Verified absent"}')
+
+        def run_batch():
+            with patch.dict(os.environ, BATCH_REGIONS="uksouth,northeurope"):
+                (self.root / "output").write_text("")
+                ci.main("batch")
+            outputs = dict(line.split("=", 1) for line in (self.root / "output").read_text().splitlines())
+            with patch.dict(os.environ, APPROVED_ATTEMPT=outputs.get("approved_attempt", "")):
+                ci.main("probe")
+
         with patch.dict(os.environ, MODE="deploy"), patch.object(ci, "inspect_region", return_value=True) as inspect:
             for prior in (None, "invalid", "{}", '{"cleanup":"Unconfirmed"}'):
                 with self.subTest(prior=prior):
                     if prior is not None:
                         report.write_text(prior)
-                    ci.main("probe")
+                    run_batch()
                     inspect.assert_not_called()
                     with self.assertRaises(SystemExit):
                         ci.main("verdict")
@@ -172,7 +195,7 @@ class RegionWorkflowTests(unittest.TestCase):
                 for cleanup in ("Not needed", "Verified absent"):
                     with patch.dict(os.environ, REGION="next" if cleanup == "Not needed" else "last"):
                         report.write_text(json.dumps({"outcome": "Allocation unconfirmed", "cleanup": cleanup}))
-                        ci.main("probe")
+                        run_batch()
                 self.assertEqual(deploy.call_count, 2)
 
     def test_verdict_requires_complete_results_even_when_apply_succeeded(self):
@@ -192,7 +215,7 @@ class RegionWorkflowTests(unittest.TestCase):
                 (cwd / "key").touch()
                 (cwd / "key.pub").write_text("public")
 
-        def apply(directory, env, output):
+        def apply(directory, env, output, *, workflow):
             self.assertEqual(env["ARM_USE_OIDC"], "true")
             self.assertEqual(env["ARM_USE_CLI"], "false")
             self.assertEqual(env["ARM_CLIENT_ID"], "mock-client")
@@ -202,6 +225,8 @@ class RegionWorkflowTests(unittest.TestCase):
             self.assertEqual(variables["workflow_run"], "12-34-1")
             self.assertEqual(variables["vm_sku"], "Standard_B2s_v2")
             self.assertEqual(ci.Workflow("uksouth").marker.read_text(), self.probe_id)
+            self.assertEqual(workflow.process.read_text(), "starting")
+            workflow.record_process("stopped")
             event = {"type": "apply_complete", "hook": {"resource": {"addr": "azurerm_servicebus_namespace.probe"}}}
             output.write((json.dumps(event) + "\n").encode())
             output.flush()
@@ -230,9 +255,50 @@ class RegionWorkflowTests(unittest.TestCase):
         self.assertIn(["Premium Service Bus", "No check", "Created"], json.loads(summary)["rows"])
         self.assertFalse(ci.Workflow("uksouth").marker.exists())
 
-    def test_fallback_rechecks_ownership_and_deletes_only_this_run(self):
+    def test_recovery_requires_a_known_process_group_or_confirmed_shutdown(self):
         flow = ci.Workflow("uksouth")
         flow.record(self.probe_id)
+        self.assertEqual(flow.process.read_text(), "starting")
+        self.assertEqual(flow.process.stat().st_mode & 0o777, 0o600)
+        with patch.object(os, "killpg") as signal_group:
+            for state in ("starting", "", "0", "1", "-12", "9999999999", "123\n"):
+                with self.subTest(state=state), self.assertRaisesRegex(ci.CleanupError, "Unknown Terraform"):
+                    flow.record_process(state)
+                    ci.main("recover")
+            flow.process.unlink()
+            with self.assertRaises(FileNotFoundError):
+                ci.main("recover")
+            signal_group.assert_not_called()
+        ci.Azure.assert_not_called()
+        self.assertTrue(flow.marker.exists())
+
+    def test_recovery_only_checks_the_saved_group_and_fails_closed_on_access_errors(self):
+        flow = ci.Workflow("uksouth")
+        flow.record(self.probe_id)
+        flow.record_process(12345)
+        flow.publish("Allocation unconfirmed", False)
+        with patch.object(os, "killpg", side_effect=PermissionError()) as signal_group:
+            with patch.object(region_check.time, "sleep"), self.assertRaisesRegex(ci.CleanupError, "processes stopped"):
+                ci.main("recover")
+            ci.Azure.assert_not_called()
+            self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Unconfirmed")
+            signal_group.side_effect = ProcessLookupError()
+            with patch.object(ci, "cleanup") as cleanup:
+                ci.main("recover")
+            cleanup.assert_called_once()
+            self.assertEqual({args.args for args in signal_group.call_args_list}, {(12345, 0)})
+        self.assertFalse(flow.marker.exists())
+        self.assertFalse(flow.process.exists())
+        self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Verified absent")
+
+    def stopped_workflow(self):
+        flow = ci.Workflow("uksouth")
+        flow.record(self.probe_id)
+        flow.record_process("stopped")
+        return flow
+
+    def test_fallback_rechecks_ownership_and_deletes_only_this_run(self):
+        flow = self.stopped_workflow()
         other = {**self.group, "tags": {**self.group["tags"], "workflow_run": "12-34-2"}}
         self.azure.get.side_effect = [other, self.group, None]
         with self.assertRaisesRegex(RuntimeError, "Refusing deletion"):
@@ -245,8 +311,7 @@ class RegionWorkflowTests(unittest.TestCase):
         self.azure.request.assert_called_once_with(self.route + region_check.GROUP_API, method="DELETE")
 
     def test_fallback_waits_for_an_existing_delete(self):
-        flow = ci.Workflow("uksouth")
-        flow.record(self.probe_id)
+        flow = self.stopped_workflow()
         self.azure.get.side_effect = [{**self.group, "properties": {"provisioningState": "Deleting"}}, None]
         with patch.object(region_check.time, "sleep"):
             ci.main("recover")
@@ -258,8 +323,7 @@ class RegionWorkflowTests(unittest.TestCase):
         self.assertNotIn("Not attempted", fallback)
 
     def test_recovery_cannot_confirm_absence_until_group_creation_was_confirmed(self):
-        flow = ci.Workflow("uksouth")
-        flow.record(self.probe_id)
+        flow = self.stopped_workflow()
         self.azure.get.return_value = None
         for state in ("Unconfirmed", "Created"):
             flow.results["azurerm_resource_group.probe"] = state
@@ -280,8 +344,7 @@ class RegionWorkflowTests(unittest.TestCase):
         self.azure.request.assert_not_called()
 
     def test_recovery_recreates_missing_markdown_from_saved_results(self):
-        flow = ci.Workflow("uksouth")
-        flow.record(self.probe_id)
+        flow = self.stopped_workflow()
         flow.results["azurerm_servicebus_namespace.probe"] = "Created"
         flow.publish("Allocation unconfirmed", False)
         report = self.root / "capacity-summary/uksouth-failed.md"
@@ -295,6 +358,7 @@ class RegionWorkflowTests(unittest.TestCase):
     def test_recovery_preserves_partial_results_and_only_updates_cleanup(self):
         def partial_deployment(azure, region, sku, include_workspace, *, workflow):
             workflow.record(self.probe_id)
+            workflow.record_process("stopped")
             workflow.preflight(["App Service P1v2 0/10 used", "Cosmos DB non-zonal access allowed"], [])
             workflow.results['azurerm_service_plan.plan["api"]'] = "Created"
             workflow.results['azurerm_service_plan.plan["airlock"]'] = "No available instances"

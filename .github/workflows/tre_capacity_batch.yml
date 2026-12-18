@@ -1,0 +1,150 @@
+---
+name: Check a batch of TRE regions
+
+on: # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      regions:
+        type: string
+        required: true
+    secrets:
+      AZURE_CLIENT_ID:
+        required: false
+      AZURE_TENANT_ID:
+        required: false
+      AZURE_SUBSCRIPTION_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  batch:
+    name: Check previous cleanup
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == github.event.inputs.mode &&
+      (inputs.mode == 'check' || inputs.mode == 'deploy')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      regions: ${{ steps.batch.outputs.regions }}
+      approved_attempt: ${{ steps.batch.outputs.approved_attempt }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - name: Read cleanup reports from all attempts of this run
+        if: inputs.mode == 'deploy'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          pattern: capacity-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/previous-capacity
+      - name: Check the batch before starting any regional jobs
+        id: batch
+        env:
+          BATCH_REGIONS: ${{ inputs.regions }}
+          MODE: ${{ inputs.mode }}
+        run: python3 devops/region_check/ci.py batch
+
+  capacity:
+    name: ${{ matrix.region }}
+    needs: batch
+    runs-on: ubuntu-26.04
+    environment: CICD
+    timeout-minutes: 85
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: tre-capacity-${{ matrix.region }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.batch.outputs.regions) }}
+    env:
+      REGION: ${{ matrix.region }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        if: inputs.mode == 'deploy'
+        with:
+          terraform_version: "1.14.3"
+          terraform_wrapper: false
+      - name: Sign in to Azure with the CICD identity
+        id: login
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Prepare a marker before the probe can allocate resources
+        if: inputs.mode == 'deploy'
+        run: printf '%s\n' "$REGION" > "$RUNNER_TEMP/$REGION-$GITHUB_RUN_ATTEMPT.started"
+      - name: Record the probe even if the runner is lost before reporting
+        if: inputs.mode == 'deploy'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: capacity-started-${{ matrix.region }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ matrix.region }}-${{ github.run_attempt }}.started
+          if-no-files-found: error
+          retention-days: 31
+      - name: Check the region and run the requested probe
+        timeout-minutes: 58
+        env:
+          MODE: ${{ inputs.mode }}
+          APPROVED_ATTEMPT: ${{ needs.batch.outputs.approved_attempt }}
+          # Match the fallback in devcontainer_run_command when the CI variable is unset.
+          CI_VM_SKU: ${{ vars.RESOURCE_PROCESSOR_VMSS_SKU || 'Standard_B2s' }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          # Keep raw Azure diagnostics and Terraform output on the ephemeral runner.
+          umask 077
+          exec python3 -u devops/region_check/ci.py probe > "$RUNNER_TEMP/capacity.log" 2>&1
+      - name: Check for an outstanding cleanup record
+        id: cleanup
+        if: always() && inputs.mode == 'deploy' && steps.login.outcome == 'success'
+        run: |
+          if [[ -f "$RUNNER_TEMP/capacity-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$REGION.id" ]]; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Refresh the Azure session before recovery
+        if: always() && steps.cleanup.outputs.required == 'true'
+        uses: azure/login@532459ea530d8321f2fb9bb10d1e0bcf23869a43 # v3.0.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Retry any outstanding cleanup
+        if: always() && steps.cleanup.outputs.required == 'true'
+        timeout-minutes: 22
+        run: |
+          if ! python3 devops/region_check/ci.py recover >> "$RUNNER_TEMP/capacity.log" 2>&1; then
+            echo "::error::Cleanup unconfirmed. Check the tagged capacity group in the CICD subscription."
+            exit 1
+          fi
+      - name: Save only the sanitised result
+        if: always() && steps.login.outcome == 'success'
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: capacity-${{ matrix.region }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/capacity-summary/*.md
+            ${{ runner.temp }}/capacity-summary/*.json
+          if-no-files-found: error
+          retention-days: 31
+      - name: Set the regional job result after uploading the report
+        if: always() && steps.login.outcome == 'success'
+        run: python3 devops/region_check/ci.py verdict

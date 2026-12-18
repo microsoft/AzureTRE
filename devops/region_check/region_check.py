@@ -191,31 +191,53 @@ def stop_apply(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait(timeout=10)
-        for _ in range(100):
-            os.killpg(process.pid, 0)
-            if only_zombies(process.pid):
-                return
-            time.sleep(0.05)
     except ProcessLookupError:
         return
+
+
+def group_stopped(group):
+    # Signal zero only checks existence. A recorded group ID may have been reused.
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        # macOS can report EPERM while the last member exits. Require a positive check.
+        return False
+    return only_zombies(group)
+
+
+def confirm_group_stopped(group):
+    try:
+        for _ in range(100):
+            if group_stopped(group):
+                return
+            time.sleep(0.05)
+    except (OSError, KeyboardInterrupt) as error:
+        raise CleanupError("Could not check the Terraform process group") from error
     raise CleanupError("Could not confirm that all Terraform processes stopped")
 
 
-def apply(directory, env, output=None):
+def apply(directory, env, output=None, *, workflow=None):
     # Keep Terraform and its provider together so Ctrl+C can stop both before cleanup.
     command = ["terraform", "apply", "-input=false", "-auto-approve", "-no-color", "-compact-warnings"]
     if output is not None:
         command.append("-json")
     with subprocess.Popen(command, cwd=directory, env=env, stdout=output, start_new_session=True) as process:
         try:
+            if workflow is not None:
+                workflow.record_process(process.pid)
             if process.wait(timeout=1800):
                 raise RuntimeError("Terraform apply failed. See the Azure error above.")
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+        except (KeyboardInterrupt, subprocess.TimeoutExpired, OSError):
             try:
                 stop_apply(process)
             except (OSError, KeyboardInterrupt, subprocess.TimeoutExpired) as error:
                 raise CleanupError("Could not stop Terraform") from error
             raise
+        finally:
+            if workflow is None:
+                confirm_group_stopped(process.pid)
 
 
 def deploy(azure, region, vm_sku, include_workspace, *, workflow=None):
@@ -268,7 +290,7 @@ def deploy(azure, region, vm_sku, include_workspace, *, workflow=None):
                 events = directory / "events.jsonl"
                 with events.open("w+b") as output:
                     try:
-                        apply(directory, env, output)
+                        apply(directory, env, output, workflow=workflow)
                     finally:
                         # The probe redirects stderr to a private log on the runner.
                         output.seek(0)
@@ -288,6 +310,8 @@ def deploy(azure, region, vm_sku, include_workspace, *, workflow=None):
         finally:
             if safe_to_delete:
                 try:
+                    if workflow is not None:
+                        workflow.confirm_stopped()
                     created = applied or (
                         workflow is not None and workflow.results.get("azurerm_resource_group.probe") == "Created"
                     )

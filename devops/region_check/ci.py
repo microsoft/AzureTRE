@@ -7,9 +7,10 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import traceback
 
-from region_check import Azure, CleanupError, cleanup, deploy, inspect_region, interrupt
+from region_check import Azure, CleanupError, cleanup, confirm_group_stopped, deploy, inspect_region, interrupt
 from report import FAILURE_NOTES, Report
 from summary import build_summary
 
@@ -29,17 +30,11 @@ def regions(first, more, location):
 def prior_cleanup_confirmed(directory):
     # download-artifact extracts a single match directly into the destination.
     # Keep the attempt in the marker filename even when its parent directory is lost.
-    snapshot = directory.parent / "active-capacity"
-    active = snapshot.read_text().splitlines() if snapshot.exists() else []
     try:
         for marker in directory.rglob("*.started"):
             region, attempt = marker.stem.split("-")
             report = directory / f"capacity-{region}-{attempt}" / f"{region}.json"
-            if report.is_file():
-                if json.loads(report.read_text())["cleanup"] not in ("Not needed", "Verified absent"):
-                    return False
-            elif attempt != os.environ["GITHUB_RUN_ATTEMPT"] or f"TRE capacity / {region}" not in active:
-                # Only a running sibling in this attempt can still be preparing its report.
+            if json.loads(report.read_text())["cleanup"] not in ("Not needed", "Verified absent"):
                 return False
     except (OSError, ValueError, TypeError, KeyError):
         return False
@@ -55,16 +50,34 @@ class Workflow(Report):
         run = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
         self.owner = f"{os.environ['GITHUB_REPOSITORY_ID']}-{run}"
         self.marker = Path(os.environ["RUNNER_TEMP"]) / f"capacity-{run}-{region}.id"
+        self.process = self.marker.with_suffix(".pgid")
         self.directory = Path(os.environ["RUNNER_TEMP"]) / "capacity-summary"
         self.summary = self.directory / f"{region}.json"
 
     def record(self, probe_id):
         with self.marker.open("x") as record:
+            self.cleanup_status = "Unconfirmed"
+            # A runner interrupted between Popen and recording its PID must fail closed.
+            self.record_process("starting")
             record.write(probe_id)
-        self.cleanup_status = "Unconfirmed"
+
+    def record_process(self, state):
+        with tempfile.NamedTemporaryFile("w", dir=self.marker.parent, delete=False) as pending:
+            pending.write(str(state))
+        os.replace(pending.name, self.process)
+
+    def confirm_stopped(self):
+        state = self.process.read_text()
+        if state == "stopped":
+            return
+        if not re.fullmatch("[1-9][0-9]{0,9}", state) or not 1 < int(state) < 2**31:
+            raise CleanupError("Unknown Terraform process group. Refusing deletion.")
+        confirm_group_stopped(int(state))
+        self.record_process("stopped")
 
     def confirm_cleanup(self):
         self.marker.unlink()
+        self.process.unlink()
         self.cleanup_status = "Verified absent"
 
     def recover(self):
@@ -73,6 +86,7 @@ class Workflow(Report):
         probe_id = self.marker.read_text()
         if not re.fullmatch("[0-9a-f]{16}", probe_id):
             raise ValueError("Invalid recovery record")
+        self.confirm_stopped()
         try:
             data = json.loads(self.summary.read_text())
             created = any(name == "Resource group" and state == "Created" for name, _, state in data["rows"])
@@ -114,7 +128,7 @@ class Workflow(Report):
         outcome = "Preflight failed"
         success = False
         try:
-            if mode == "deploy" and not prior_cleanup_confirmed(Path(os.environ["RUNNER_TEMP"]) / "previous-capacity"):
+            if mode == "deploy" and os.environ.get("APPROVED_ATTEMPT") != os.environ["GITHUB_RUN_ATTEMPT"]:
                 outcome = "Previous cleanup unconfirmed"
                 return
             outcome = "Azure session failed"
@@ -154,8 +168,23 @@ def main(command):
         if os.environ.get("AZURE_ENVIRONMENT", "AzureCloud").lower() != "azurecloud":
             raise ValueError("The TRE capacity checker supports only AzureCloud.")
         selected = regions(os.environ["REGION"], os.environ.get("MORE_REGIONS", ""), os.environ.get("CI_LOCATION", ""))
+        width = 2 if os.environ.get("PARALLEL") == "true" else 1
+        batches = [",".join(selected[i : i + width]) for i in range(0, len(selected), width)]
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"regions={json.dumps(selected)}", file=output)
+            print(f"batches={json.dumps(batches)}", file=output)
+        return
+    if command == "batch":
+        # All jobs in the previous batch have finished, including any cleanup retries.
+        batch = regions("none", os.environ["BATCH_REGIONS"], "")
+        if len(batch) > 2:
+            raise ValueError("Expected one or two Azure region codes")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print(f"regions={json.dumps(batch)}", file=output)
+            if os.environ["MODE"] == "deploy" and prior_cleanup_confirmed(
+                Path(os.environ["RUNNER_TEMP"]) / "previous-capacity"
+            ):
+                print(f"approved_attempt={os.environ['GITHUB_RUN_ATTEMPT']}", file=output)
         return
     region = os.environ["REGION"]
     if not re.fullmatch("[a-z][a-z0-9]{1,39}", region):
