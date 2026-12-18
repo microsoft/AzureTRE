@@ -563,14 +563,14 @@ async def send_execution_store_failure(
     message = (
         f"Cannot use the execution record in the management storage account: HTTP {error.status_code} {error.reason}"
     )
-    sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
-    await sb_sender.send_messages(
-        ServiceBusMessage(
-            body=service_bus_message_generator(msg_body, status, message),
-            correlation_id=msg_body["id"],
-            session_id=msg_body["operationId"],
+    async with sb_client.get_queue_sender(queue_name=config["deployment_status_queue"]) as sb_sender:
+        await sb_sender.send_messages(
+            ServiceBusMessage(
+                body=service_bus_message_generator(msg_body, status, message),
+                correlation_id=msg_body["id"],
+                session_id=msg_body["operationId"],
+            )
         )
-    )
     logger.error(f"Sent {status} for {msg_body['id']}, because the execution record store returned {error.status_code}")
 
 
@@ -585,14 +585,14 @@ async def send_recorded_status(msg_body: dict, record: dict, sb_client: ServiceB
         if not got_outputs:
             status = statuses.failed_status_string_for[action]
             message = f"{action} action completed successfully, but failed to get outputs."
-    sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
-    await sb_sender.send_messages(
-        ServiceBusMessage(
-            body=service_bus_message_generator(msg_body, status, message, outputs, record.get("executionId")),
-            correlation_id=msg_body["id"],
-            session_id=msg_body["operationId"],
+    async with sb_client.get_queue_sender(queue_name=config["deployment_status_queue"]) as sb_sender:
+        await sb_sender.send_messages(
+            ServiceBusMessage(
+                body=service_bus_message_generator(msg_body, status, message, outputs, record.get("executionId")),
+                correlation_id=msg_body["id"],
+                session_id=msg_body["operationId"],
+            )
         )
-    )
     logger.info(f"Sent the recorded status message for {msg_body['id']}: {status}")
     return status == statuses.pass_status_string_for[action]
 
@@ -612,107 +612,107 @@ async def invoke_porter_action(
     installation_id = msg_body["id"]
     action = msg_body["action"]
     logger.info(f"{action} action starting for {installation_id}...")
-    sb_sender = sb_client.get_queue_sender(queue_name=config["deployment_status_queue"])
+    async with sb_client.get_queue_sender(queue_name=config["deployment_status_queue"]) as sb_sender:
 
-    async def send_status(status: str, deployment_message: str, outputs=None, final: bool = True):
-        if final and finish is not None:
-            # Save the result before the API can see it, so that another worker can send it again.
-            try:
-                await finish(status, deployment_message, outputs is not None)
-            except Exception as error:
-                # The lease can expire during a long Porter run. The API must still get the result.
-                logger.error(f"Could not save the execution record for {installation_id}: {error!r}")
-        resource_request_message = service_bus_message_generator(
-            msg_body, status, deployment_message, outputs, execution_id
-        )
-        await sb_sender.send_messages(
-            ServiceBusMessage(
-                body=resource_request_message, correlation_id=installation_id, session_id=msg_body["operationId"]
+        async def send_status(status: str, deployment_message: str, outputs=None, final: bool = True):
+            if final and finish is not None:
+                # Save the result before the API can see it, so that another worker can send it again.
+                try:
+                    await finish(status, deployment_message, outputs is not None)
+                except Exception as error:
+                    # The lease can expire during a long Porter run. The API must still get the result.
+                    logger.error(f"Could not save the execution record for {installation_id}: {error!r}")
+            resource_request_message = service_bus_message_generator(
+                msg_body, status, deployment_message, outputs, execution_id
             )
+            await sb_sender.send_messages(
+                ServiceBusMessage(
+                    body=resource_request_message, correlation_id=installation_id, session_id=msg_body["operationId"]
+                )
+            )
+
+        # post an update message to set the status to an 'in progress' one
+        await send_status(statuses.in_progress_status_string_for[action], "Job starting", final=False)
+        logger.info(
+            f"Sent status message for {installation_id} - {statuses.in_progress_status_string_for[action]} - Job starting"
         )
 
-    # post an update message to set the status to an 'in progress' one
-    await send_status(statuses.in_progress_status_string_for[action], "Job starting", final=False)
-    logger.info(
-        f"Sent status message for {installation_id} - {statuses.in_progress_status_string_for[action]} - Job starting"
-    )
+        # Build and run porter command (flagging if its a built-in action or custom so we can adapt porter command appropriately)
+        is_custom_action = action not in ["install", "upgrade", "uninstall"]
+        try:
+            porter_command, param_set_file, param_set_name, installation_file = await build_porter_command(
+                config, msg_body, is_custom_action
+            )
+        except PorterParameterDiscoveryError as error:
+            await send_status(statuses.failed_status_string_for[action], str(error))
+            return False
 
-    # Build and run porter command (flagging if its a built-in action or custom so we can adapt porter command appropriately)
-    is_custom_action = action not in ["install", "upgrade", "uninstall"]
-    try:
-        porter_command, param_set_file, param_set_name, installation_file = await build_porter_command(
-            config, msg_body, is_custom_action
-        )
-    except PorterParameterDiscoveryError as error:
-        await send_status(statuses.failed_status_string_for[action], str(error))
-        return False
+        logger.debug("Starting to run porter execution command...")
+        try:
+            check_installation = installation_id if action not in ("install", "upgrade") else None
+            returncode, _, err = await run_porter(
+                porter_command,
+                config,
+                parameter_check_installation=check_installation,
+                required_installation=installation_id if action == "upgrade" else None,
+            )
+        finally:
+            if param_set_file or installation_file:
+                try:
+                    await _cleanup_param_set(param_set_name, param_set_file, installation_file, config)
+                except Exception as e:
+                    logger.debug(f"Best-effort cleanup failed for '{installation_id}': {e}")
+        logger.debug("Finished running porter execution command.")
 
-    logger.debug("Starting to run porter execution command...")
-    try:
-        check_installation = installation_id if action not in ("install", "upgrade") else None
-        returncode, _, err = await run_porter(
-            porter_command,
-            config,
-            parameter_check_installation=check_installation,
-            required_installation=installation_id if action == "upgrade" else None,
-        )
-    finally:
-        if param_set_file or installation_file:
-            try:
-                await _cleanup_param_set(param_set_name, param_set_file, installation_file, config)
-            except Exception as e:
-                logger.debug(f"Best-effort cleanup failed for '{installation_id}': {e}")
-    logger.debug("Finished running porter execution command.")
+        action_completed_without_error = returncode == 0
+        outputs = None
 
-    action_completed_without_error = returncode == 0
-    outputs = None
-
-    # Handle command output
-    if (
-        returncode != 0
-        and action == "uninstall"
-        and "could not find installation" in (err or "")
-        and await _confirm_porter_installation_absent(installation_id, config)
-    ):
-        # The error text only triggers the check. A successful empty query is
-        # required before completing deletion without installation outputs.
-        action_completed_without_error = True
-        status_for_sb_message = statuses.pass_status_string_for[action]
-        status_message = "Uninstall completed: Porter confirmed that the installation is absent."
-    elif returncode != 0:
-        # Construct a readable representation of the command(s)
-        command_representation = ""
-        for cmd in porter_command:
-            command_representation += " ".join(cmd) + "; "
-        command_representation = command_representation.rstrip("; ")
-
-        error_output = err or f"Porter exited with code {returncode} and no error output."
-        status_message = (
-            "Error message: " + " ".join(error_output.split("\n")) + "; Porter command: " + command_representation
-        )
-        # Installation lookup errors can wrap storage failures. They do not prove that resources were deleted.
-        status_for_sb_message = statuses.failed_status_string_for[action]
-
-        # Post message on sb queue to notify receivers of action failure
-        logger.info(f"{installation_id}: Porter action failed with error = {status_message}")
-
-    else:
-        # Get the outputs
-        get_porter_outputs_successful, outputs = await get_porter_outputs(msg_body, config)
-
-        if get_porter_outputs_successful:
+        # Handle command output
+        if (
+            returncode != 0
+            and action == "uninstall"
+            and "could not find installation" in (err or "")
+            and await _confirm_porter_installation_absent(installation_id, config)
+        ):
+            # The error text only triggers the check. A successful empty query is
+            # required before completing deletion without installation outputs.
+            action_completed_without_error = True
             status_for_sb_message = statuses.pass_status_string_for[action]
-            status_message = f"{action} action completed successfully."
-        else:
-            action_completed_without_error = False
+            status_message = "Uninstall completed: Porter confirmed that the installation is absent."
+        elif returncode != 0:
+            # Construct a readable representation of the command(s)
+            command_representation = ""
+            for cmd in porter_command:
+                command_representation += " ".join(cmd) + "; "
+            command_representation = command_representation.rstrip("; ")
+
+            error_output = err or f"Porter exited with code {returncode} and no error output."
+            status_message = (
+                "Error message: " + " ".join(error_output.split("\n")) + "; Porter command: " + command_representation
+            )
+            # Installation lookup errors can wrap storage failures. They do not prove that resources were deleted.
             status_for_sb_message = statuses.failed_status_string_for[action]
-            status_message = f"{action} action completed successfully, but failed to get outputs."
 
-    await send_status(status_for_sb_message, status_message, outputs)
-    logger.info(f"Sent status message for {installation_id}: {status_for_sb_message}")
+            # Post message on sb queue to notify receivers of action failure
+            logger.info(f"{installation_id}: Porter action failed with error = {status_message}")
 
-    # return true as want to continue processing the message
-    return action_completed_without_error
+        else:
+            # Get the outputs
+            get_porter_outputs_successful, outputs = await get_porter_outputs(msg_body, config)
+
+            if get_porter_outputs_successful:
+                status_for_sb_message = statuses.pass_status_string_for[action]
+                status_message = f"{action} action completed successfully."
+            else:
+                action_completed_without_error = False
+                status_for_sb_message = statuses.failed_status_string_for[action]
+                status_message = f"{action} action completed successfully, but failed to get outputs."
+
+        await send_status(status_for_sb_message, status_message, outputs)
+        logger.info(f"Sent status message for {installation_id}: {status_for_sb_message}")
+
+        # return true as want to continue processing the message
+        return action_completed_without_error
 
 
 async def get_porter_outputs(msg_body: dict, config: dict):

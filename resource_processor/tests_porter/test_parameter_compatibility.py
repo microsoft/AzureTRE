@@ -19,6 +19,13 @@ from helpers.commands import run_command_helper
 from vmss_porter.runner import invoke_porter_action
 
 
+def async_sender():
+    sender = AsyncMock()
+    sender.__aenter__ = AsyncMock(return_value=sender)
+    sender.__aexit__ = AsyncMock(return_value=False)
+    return sender
+
+
 @pytest.fixture
 def porter_environment(tmp_path):
     mongo_url = os.environ.get("PORTER_TEST_MONGODB_URL")
@@ -122,7 +129,7 @@ async def test_legacy_action_is_blocked_then_uses_current_values_after_upgrade(p
         "stepId": "test-step",
     }
     config = {"registry_server": "example.invalid", "porter_env": env, "deployment_status_queue": "test"}
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     commands = []
@@ -275,7 +282,7 @@ output "network_digest" { value = sha256(jsonencode(local.api_driven_network_rul
             "stepId": "test-step",
         }
         config = {"registry_server": "example.invalid", "porter_env": env, "deployment_status_queue": "test"}
-        sender = AsyncMock()
+        sender = async_sender()
         client = Mock()
         client.get_queue_sender.return_value = sender
         outputs = []
@@ -370,7 +377,7 @@ async def test_cancellation_waits_for_docker_invocation_before_cleanup(
             "operationId": "operation",
             "stepId": "step",
         }
-        sender = AsyncMock()
+        sender = async_sender()
         client = Mock()
         client.get_queue_sender.return_value = sender
         monkeypatch.setattr("helpers.commands._CANCEL_GRACE_PERIOD_SECONDS", 0.1)
