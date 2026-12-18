@@ -95,12 +95,12 @@ If upgrading from before 2.0.0, mirror any repositories and wikis on the contain
 
 Gitea migrates the database on startup. To roll back after migration, stop the web app and restore both pre-upgrade backups before starting the old image.
 
-New databases use `utf8mb4` with `utf8mb4_bin`. Existing databases retain their settings during the Terraform upgrade.
-If the upgraded MySQL instance reports inconsistent collations, for example when listing branches with emoji in their names or commit messages, pause user and automation writes.
-Run the following inside the upgraded Gitea application container with its active configuration and database credentials.
+### Convert the MySQL collation
 
-```bash
-su-exec git gitea --config /data/gitea/conf/app.ini doctor convert
-```
+For upgrades from the legacy `utf8` database, complete the conversion before reopening the service for writes. Terraform preserves existing database settings during the upgrade. Fresh installs already use `utf8mb4` with `utf8mb4_bin`. If the database was converted previously, verify that its default and text columns already use `utf8mb4_bin` before skipping the conversion.
 
-Check that branch listing works before resuming writes. If a branch pushed before the conversion is missing from the UI, push it again.
+Keep user and automation writes paused. Let the upgraded web app finish its startup migration, then stop it before converting the database.
+
+Run the [one-off MySQL conversion](../shared-services/gitea.md#run-the-conversion-from-a-vm) from an authorized VM with private connectivity to this workspace's MySQL server. Use the workspace service's deployed image and database settings.
+
+After conversion, start the web app and sign in as an administrator. In **Site Administration → Dashboard**, run **Sync missed branches from git data to databases**. Verify branch listing in the UI or API before resuming writes.

@@ -70,7 +70,7 @@ If a Gitea shared service ran an earlier version, do these steps after the upgra
 
     ```bash
     curl --fail --show-error -X POST -H "Content-Type: application/json" -u giteaadmin \
-      -d '{"name": "giteaadmin-<date>", "scopes": ["write:repository", "write:user"]}' \
+      -d '{"name": "giteaadmin-<date>", "scopes": ["write:repository"]}' \
       https://gitea-<TRE_ID>.azurewebsites.net/api/v1/users/giteaadmin/tokens
     az keyvault secret set --name gitea-<TRE_ID>-admin-token --vault-name kv-<TRE_ID> --value <sha1 value from the response>
     ```
@@ -85,12 +85,50 @@ This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default. Pla
 
 Gitea migrates the database on startup. To roll back after migration, stop the web app and restore both pre-upgrade backups before starting the old image.
 
-New databases use `utf8mb4` with `utf8mb4_bin`. Existing databases retain their settings during the Terraform upgrade.
-If the upgraded MySQL instance reports inconsistent collations, for example when listing branches with emoji in their names or commit messages, pause user and automation writes.
-Run the following inside the upgraded Gitea application container with its active configuration and database credentials.
+### Convert the MySQL collation
+
+For upgrades from the legacy `utf8` database, complete the conversion before reopening the service for writes. Terraform preserves existing database settings during the upgrade. Fresh installs already use `utf8mb4` with `utf8mb4_bin`. If the database was converted previously, verify that its default and text columns already use `utf8mb4_bin` before skipping the conversion.
+
+Keep user and automation writes paused. Let the upgraded web app finish its startup migration, then stop it before converting the database.
+
+#### Run the conversion from a VM
+
+Use an authorized VM with Docker, access to the deployed image in the container registry, and private DNS and network access to the service's MySQL server. Use the full deployed Gitea 28.4.0 image reference and the database host, name, and user from the web app settings. Enter the database password from its referenced Key Vault secret at the hidden prompt.
+
+The one-off container uses a temporary configuration and verifies MySQL TLS. Run this only on a trusted VM because Docker administrators on that host can read container environment variables.
 
 ```bash
-su-exec git gitea --config /data/gitea/conf/app.ini doctor convert
+(
+  set -e
+  export GITEA__database__DB_TYPE=mysql
+  export GITEA__database__HOST='<mysql-fqdn>:3306'
+  export GITEA__database__NAME='<database-name>'
+  export GITEA__database__USER='<database-user>'
+  export GITEA__database__SSL_MODE=true
+  export GITEA__database__CHARSET_COLLATION=utf8mb4_bin
+  export GITEA__database__LOG_SQL=false
+  export GITEA__database__SLOW_QUERY_THRESHOLD=0s
+  export GITEA__security__INSTALL_LOCK=true
+  read -r -s -p 'MySQL password: ' GITEA__database__PASSWD
+  printf '\n'
+  export GITEA__database__PASSWD
+
+  docker run --rm --entrypoint /bin/sh \
+    --env GITEA__database__DB_TYPE --env GITEA__database__HOST \
+    --env GITEA__database__NAME --env GITEA__database__USER --env GITEA__database__PASSWD \
+    --env GITEA__database__SSL_MODE --env GITEA__database__CHARSET_COLLATION \
+    --env GITEA__database__LOG_SQL --env GITEA__database__SLOW_QUERY_THRESHOLD \
+    --env GITEA__security__INSTALL_LOCK '<deployed-gitea-image>' -ec '
+      umask 077
+      install -d -m 0700 -o git -g git /data/gitea /data/gitea/conf
+      su-exec git environment-to-ini --config /data/gitea/conf/app.ini
+      exec su-exec git gitea --config /data/gitea/conf/app.ini doctor convert
+    '
+)
 ```
 
-Check that branch listing works before resuming writes. If a branch pushed before the conversion is missing from the UI, push it again.
+After conversion, start the web app and sign in as an administrator. In **Site Administration → Dashboard**, run **Sync missed branches from git data to databases**. Verify branch listing in the UI or API before resuming writes.
+
+### Replace an existing unrestricted migration token
+
+Create an access token with the `write:repository` scope using the [token creation command above](#upgrading-to-version-126). Give it a new name and update the `gitea-<TRE_ID>-admin-token` Key Vault secret with its value. Verify the migration helper can use the replacement, then revoke the old token in Gitea.

@@ -69,7 +69,7 @@ then
   password=$(jq -r '.value' <<< "$response")
 
   credentials=$username:$password
-  data=$(jq -n --arg name "$username" '{name: $name, scopes: ["write:repository", "write:user"]}')
+  data=$(jq -n --arg name "$username" '{name: $name, scopes: ["write:repository"]}')
   url=${giteaUrl}/api/v1/users/${username}/tokens
   # Create new access token
   response=$(curl --fail --silent --show-error -X POST -H "Content-Type: application/json" -d "${data}" -u "${credentials}" "${url}")

@@ -14,7 +14,8 @@ ENHANCEMENTS:
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 
 BUG FIXES:
-* Refresh the Alpine trust stores in Guacamole and both Gitea images. Upgrade oauth2-proxy to 7.15.6 and Gitea to 28.4.0. Gitea Actions is disabled by default. New Gitea databases use `utf8mb4` with `utf8mb4_bin`, and the repository migration helper requests scoped tokens.
+* Refresh the Alpine trust stores in Guacamole and both Gitea images. Upgrade oauth2-proxy to 7.15.6 and Gitea to 28.4.0. Gitea Actions is disabled by default. New Gitea databases use `utf8mb4` with `utf8mb4_bin`, and the repository migration helper requests repository-only tokens.
+  Both Gitea web apps disable SQL and slow-query logging to keep SQL parameters out of console logs.
   Both Gitea web apps allow up to 30 minutes for startup, including database migrations.
   (`tre-service-guacamole` 0.14.9, `tre-shared-service-gitea` 2.0.0, `tre-workspace-service-gitea` 3.0.0) ([#5339](https://github.com/microsoft/AzureTRE/pull/5339))
 * Change the Porter default of the AML compute instance bundle from `Standard_DS2_v3` to `Standard_D2_v3`, the same as its schema. `Standard_DS2_v3` does not exist. (`tre-user-resource-aml-compute-instance` 0.5.16) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
