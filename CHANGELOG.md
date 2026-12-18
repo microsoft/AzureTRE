@@ -24,6 +24,11 @@ BUG FIXES:
 * Accept traffic to the core storage account only through its private endpoints and from trusted Azure services. Add private endpoints for the queue and table services, which the Airlock notifier Logic App uses. The Logic App reaches its content share through the virtual network, and Nexus keeps its boot diagnostics in managed storage.
   The notifier uses the AzureRM provider 4.57.0, which updates the Logic App in one request with all its app settings.
   (`core` 0.20.0, `tre-shared-service-airlock-notifier` 1.0.15, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
+* Make the Nexus VM's Key Vault and ACR login scripts honor `arm_environment` instead of hardcoding the public cloud endpoints `vault.azure.net` and `azurecr.io`.
+  The Terraform for this bundle already received an `arm_environment` Porter parameter but never declared the matching variable, so the value was silently dropped.
+  `configure_nexus_repos.sh` and `deploy_nexus_container.sh` always requested an IMDS token for the public Key Vault and ACR audiences even when deployed to Azure Government, failing with `ERROR - Failed to get Key Vault access token from IMDS`.
+  Add the missing `arm_environment` variable, wire in `terraform-azurerm-environment-configuration` for the ACR suffix, and add a Key Vault suffix/resource lookup for `public` and `usgovernment`.
+  (`tre-shared-service-sonatype-nexus` 3.11.7)
 
 ## (0.30.0)
 **BREAKING CHANGES**

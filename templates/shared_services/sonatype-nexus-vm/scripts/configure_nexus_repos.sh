@@ -6,6 +6,8 @@ shopt -s nullglob
 
 VAULT_NAME="${1:-}"
 MSI_CLIENT_ID="${2:-}"
+KEY_VAULT_SUFFIX="${3:-vault.azure.net}"
+KEY_VAULT_RESOURCE="${4:-https://vault.azure.net}"
 
 if [ -z "$VAULT_NAME" ]; then
   echo 'ERROR - VAULT_NAME (arg 1) must be provided'
@@ -21,7 +23,7 @@ fi
 # HTTP to link-local address bypasses firewall; Key Vault is reached over its private endpoint.
 echo "Fetching Nexus admin password from Key Vault '${VAULT_NAME}'..."
 KV_TOKEN=$(curl -s -H 'Metadata:true' \
-  "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&client_id=${MSI_CLIENT_ID}&resource=https://vault.azure.net" \
+  "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&client_id=${MSI_CLIENT_ID}&resource=${KEY_VAULT_RESOURCE}" \
   | jq -r '.access_token')
 if [ -z "$KV_TOKEN" ] || [ "$KV_TOKEN" = "null" ]; then
   echo "ERROR - Failed to get Key Vault access token from IMDS"
@@ -30,7 +32,7 @@ fi
 
 NEXUS_ADMIN_PASSWORD=$(curl -s \
   -H "Authorization: Bearer ${KV_TOKEN}" \
-  "https://${VAULT_NAME}.vault.azure.net/secrets/nexus-admin-password?api-version=7.4" \
+  "https://${VAULT_NAME}.${KEY_VAULT_SUFFIX}/secrets/nexus-admin-password?api-version=7.4" \
   | jq -r '.value')
 if [ -z "$NEXUS_ADMIN_PASSWORD" ] || [ "$NEXUS_ADMIN_PASSWORD" = "null" ]; then
   echo "ERROR - Failed to fetch nexus-admin-password from Key Vault '${VAULT_NAME}'"
