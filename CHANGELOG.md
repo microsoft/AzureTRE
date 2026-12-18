@@ -12,6 +12,7 @@ ENHANCEMENTS:
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 
 BUG FIXES:
+* Change the Porter default of the AML compute instance bundle from `Standard_DS2_v3` to `Standard_D2_v3`, the same as its schema. `Standard_DS2_v3` does not exist. (`tre-user-resource-aml-compute-instance` 0.5.16) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 * Set the configured Azure cloud before the managed-identity/service-principal login used by the base workspace's backup-cleanup destroy provisioner and `remove_backup.sh`. Without it, Azure CLI defaults to the public cloud and uninstall fails with a misleading SSL/proxy certificate error in sovereign clouds such as Azure US Government.
   (`tre-workspace-base` 2.12.6, `tre-workspace-unrestricted` 0.15.5, `tre-workspace-airlock-import-review` 0.18.5) ([#5331](https://github.com/microsoft/AzureTRE/pull/5331))
 * Make apt on the Guacamole Linux VM use the Ubuntu archive key for the Ubuntu sources from Nexus, and make Nexus get the Ubuntu packages over HTTPS, the same as its other proxies. An upgrade does not change the apt sources of an existing VM. (`tre-service-guacamole-linuxvm` 1.4.10, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5291](https://github.com/microsoft/AzureTRE/issues/5291))
