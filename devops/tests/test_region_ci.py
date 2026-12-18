@@ -129,6 +129,9 @@ class RegionWorkflowTests(unittest.TestCase):
         report.parent.mkdir()
         return report
 
+    def completed_batches(self, *batches):
+        (self.root / "completed-steps").write_text("".join(f"Check capacity batch {batch}\n" for batch in batches))
+
     def test_parallel_dispatch_runs_fixed_pairs_then_a_final_single_region(self):
         with patch.dict(os.environ, PARALLEL="true", MORE_REGIONS="swedencentral,northeurope"):
             ci.main("regions")
@@ -139,6 +142,7 @@ class RegionWorkflowTests(unittest.TestCase):
                 ci.main("batch")
 
     def test_single_marker_without_report_blocks_even_current_attempt(self):
+        self.completed_batches("first")
         previous = self.root / "previous-capacity"
         previous.mkdir()
         # A single marker is extracted without an artifact directory.
@@ -148,11 +152,15 @@ class RegionWorkflowTests(unittest.TestCase):
     def test_missing_evidence_blocks_reruns_and_later_batches(self):
         previous = self.root / "previous-capacity"
         selected = ["first", "second"]
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected, 1))
+        self.completed_batches()
         self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, selected, 1))
         self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected, 2))
+        self.completed_batches("first")
         self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, ["second"], 1))
         self.previous_probe("first", 1).write_text('{"cleanup":"Verified absent"}')
         self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, ["second"], 1))
+        self.completed_batches()
         self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected, 2))
         report = self.previous_probe("second", 1)
         report.write_text('{"cleanup":"Not needed"}')
@@ -169,7 +177,33 @@ class RegionWorkflowTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 ci.main("verdict")
 
+    def test_out_of_order_batches_require_evidence_only_for_completed_regions(self):
+        selected = ["uksouth", "francecentral", "swedencentral", "polandcentral", "northeurope"]
+        previous = self.root / "previous-capacity"
+        completed = []
+        # GitHub starts the last single region, then the second pair, then the first.
+        for batch in (selected[4:], selected[2:4], selected[:2]):
+            self.completed_batches(*completed)
+            self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, batch, 1))
+            for region in batch:
+                self.previous_probe(region, 1).write_text('{"cleanup":"Verified absent"}')
+            completed.append(",".join(batch))
+        self.completed_batches(*completed)
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected[:2], 1))
+
+    def test_later_pair_cannot_bypass_missing_or_failed_cleanup_after_reordering(self):
+        selected = ["uksouth", "swedencentral", "northeurope"]
+        previous = self.root / "previous-capacity"
+        self.completed_batches("northeurope")
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected[:2], 1))
+        report = self.previous_probe("northeurope", 1)
+        report.write_text('{"cleanup":"Unconfirmed"}')
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected[:2], 1))
+        report.write_text('{"cleanup":"Not needed"}')
+        self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, selected[:2], 1))
+
     def test_rerun_cannot_hide_an_earlier_unresolved_probe(self):
+        self.completed_batches("uksouth")
         first = self.previous_probe("uksouth", 1)
         second = self.previous_probe("uksouth", 2)
         self.previous_probe("northeurope", 1).write_text('{"cleanup":"Not needed"}')
@@ -184,6 +218,7 @@ class RegionWorkflowTests(unittest.TestCase):
         self.assertFalse(ci.prior_cleanup_confirmed(*args))
 
     def test_earlier_failed_probe_can_continue_only_after_verified_cleanup(self):
+        self.completed_batches("first,second")
         report = self.previous_probe("first", 1)
         second = self.previous_probe("second", 1)
         second.write_text('{"cleanup":"Verified absent"}')

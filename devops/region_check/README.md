@@ -50,9 +50,10 @@ in the Actions sidebar. The other regions continue, and the combined summary sti
 In read-only mode, a successful job means that no known blocker was found.
 
 Each batch contains one region or a pair of regions. Both jobs in a pair share one cleanup check before either can start.
-The next batch waits until every job in the previous batch finishes, including any cleanup retries.
+GitHub can schedule the batches in any order. Each batch waits for the active batch to finish, including cleanup retries.
 Each deployment job uploads a marker containing the region code before it can allocate resources.
-The checker expects one marker and one report per region for every earlier attempt and all completed batches.
+The checker reads the completed batches from the GitHub jobs API.
+It expects one marker and one report per region for every earlier attempt and all completed batches.
 Missing evidence or unconfirmed cleanup stops the next batch from deploying.
 The workflow requests 31 days of retention for markers and sanitised reports, subject to repository limits.
 The workflow keeps Terraform state, raw diagnostics and subscription details out of these public reports.

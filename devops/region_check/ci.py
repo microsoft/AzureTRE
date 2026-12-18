@@ -28,14 +28,20 @@ def regions(first, more, location):
 
 
 def prior_cleanup_confirmed(directory, selected, batch, attempt):
-    # Derive the expected evidence from the dispatch, independently of any surviving artifacts.
-    start = selected.index(batch[0])
-    if attempt < 1 or selected[start : start + len(batch)] != batch:
+    # The matrix serialises batches but may schedule them in any order. Use the
+    # actual completed batch steps in this attempt, and the full list for older ones.
+    if attempt < 1 or not set(batch).issubset(selected):
         return False
     expected = {f"{region}-{number}" for number in range(1, attempt) for region in selected}
-    expected.update(f"{region}-{attempt}" for region in selected[:start])
     confirmed = set()
     try:
+        completed = set()
+        for step in (directory.parent / "completed-steps").read_text().splitlines():
+            if step.startswith("Check capacity batch "):
+                completed.update(step.removeprefix("Check capacity batch ").split(","))
+        if completed.intersection(batch) or not completed.issubset(selected):
+            return False
+        expected.update(f"{region}-{attempt}" for region in completed)
         started = {marker.stem for marker in directory.rglob("*.started")}
         for report in directory.rglob("*.json"):
             if json.loads(report.read_text())["cleanup"] not in ("Not needed", "Verified absent"):
