@@ -1,7 +1,7 @@
 ---
 schemaVersion: 1.0.0
 name: tre-shared-service-sonatype-nexus
-version: 3.11.6
+version: 3.11.7
 description: "A Sonatype Nexus shared service"
 dockerfile: Dockerfile.tmpl
 registry: azuretre
@@ -114,6 +114,7 @@ install:
         vm_size: ${ bundle.parameters.vm_size }
         mgmt_acr_name: ${ bundle.parameters.mgmt_acr_name }
         mgmt_resource_group_name: ${ bundle.parameters.mgmt_resource_group_name }
+        arm_environment: ${ bundle.parameters.arm_environment }
         nexus_image_tag: ${ bundle.custom.runtime_image.import.tag }
       backendConfig:
         use_azuread_auth: "true"
@@ -141,6 +142,7 @@ upgrade:
         vm_size: ${ bundle.parameters.vm_size }
         mgmt_acr_name: ${ bundle.parameters.mgmt_acr_name }
         mgmt_resource_group_name: ${ bundle.parameters.mgmt_resource_group_name }
+        arm_environment: ${ bundle.parameters.arm_environment }
         nexus_image_tag: ${ bundle.custom.runtime_image.import.tag }
       backendConfig:
         use_azuread_auth: "true"
@@ -168,6 +170,7 @@ uninstall:
         vm_size: ${ bundle.parameters.vm_size }
         mgmt_acr_name: ${ bundle.parameters.mgmt_acr_name }
         mgmt_resource_group_name: ${ bundle.parameters.mgmt_resource_group_name }
+        arm_environment: ${ bundle.parameters.arm_environment }
         nexus_image_tag: ${ bundle.custom.runtime_image.import.tag }
       backendConfig:
         use_azuread_auth: "true"

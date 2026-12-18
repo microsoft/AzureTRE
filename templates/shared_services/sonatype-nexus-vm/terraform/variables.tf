@@ -36,6 +36,12 @@ variable "mgmt_resource_group_name" {
   description = "The management resource group name"
 }
 
+variable "arm_environment" {
+  type        = string
+  description = "The Azure environment to deploy into, e.g. 'public' or 'usgovernment'"
+  default     = "public"
+}
+
 variable "nexus_image_tag" {
   type        = string
   description = "The tag of the Nexus image to deploy"
