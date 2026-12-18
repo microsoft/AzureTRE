@@ -27,18 +27,26 @@ def regions(first, more, location):
     return codes
 
 
-def prior_cleanup_confirmed(directory):
-    # download-artifact extracts a single match directly into the destination.
-    # Keep the attempt in the marker filename even when its parent directory is lost.
+def prior_cleanup_confirmed(directory, selected, batch, attempt):
+    # Derive the expected evidence from the dispatch, independently of any surviving artifacts.
+    start = selected.index(batch[0])
+    if attempt < 1 or selected[start : start + len(batch)] != batch:
+        return False
+    expected = {f"{region}-{number}" for number in range(1, attempt) for region in selected}
+    expected.update(f"{region}-{attempt}" for region in selected[:start])
+    confirmed = set()
     try:
-        for marker in directory.rglob("*.started"):
-            region, attempt = marker.stem.split("-")
-            report = directory / f"capacity-{region}-{attempt}" / f"{region}.json"
+        started = {marker.stem for marker in directory.rglob("*.started")}
+        for report in directory.rglob("*.json"):
             if json.loads(report.read_text())["cleanup"] not in ("Not needed", "Verified absent"):
                 return False
+            key = report.parent.name.removeprefix("capacity-")
+            if key.split("-")[0] != report.stem:
+                return False
+            confirmed.add(key)
     except (OSError, ValueError, TypeError, KeyError):
         return False
-    return True
+    return expected == started == confirmed
 
 
 class Workflow(Report):
@@ -76,8 +84,8 @@ class Workflow(Report):
         self.record_process("stopped")
 
     def confirm_cleanup(self):
-        self.marker.unlink()
-        self.process.unlink()
+        # A retry can finish publishing without attempting a second Azure deletion.
+        self.record_process("cleaned")
         self.cleanup_status = "Verified absent"
 
     def recover(self):
@@ -86,18 +94,21 @@ class Workflow(Report):
         probe_id = self.marker.read_text()
         if not re.fullmatch("[0-9a-f]{16}", probe_id):
             raise ValueError("Invalid recovery record")
-        self.confirm_stopped()
         try:
             data = json.loads(self.summary.read_text())
             created = any(name == "Resource group" and state == "Created" for name, _, state in data["rows"])
         except (OSError, ValueError, TypeError, KeyError):
             # A failed report write must never prevent a cleanup attempt.
             data, created = None, False
-        cleanup(Azure(os.environ["AZURE_SUBSCRIPTION_ID"]), probe_id, self.region, self.owner, created=created)
-        self.confirm_cleanup()
+        if self.process.read_text() == "cleaned":
+            self.cleanup_status = "Verified absent"
+        else:
+            self.confirm_stopped()
+            cleanup(Azure(os.environ["AZURE_SUBSCRIPTION_ID"]), probe_id, self.region, self.owner, created=created)
+            self.confirm_cleanup()
         if data is not None:
             data["cleanup"] = self.cleanup_status
-            self.save_report(data, success=False)
+            self.save_report(data, success=data["outcome"] == "Allocated")
         else:
             # A hard interruption can prevent the probe from publishing any events.
             self.missing = "Unknown"
@@ -120,7 +131,13 @@ class Workflow(Report):
         pending.write_text(json.dumps(data))
         pending.replace(self.summary)
         suffix = "ok" if success else "failed"
-        (self.directory / f"{self.region}-{suffix}.md").write_text(self.render(**data))
+        markdown = self.directory / f"{self.region}-{suffix}.md"
+        pending = markdown.with_suffix(".tmp")
+        pending.write_text(self.render(**data))
+        pending.replace(markdown)
+        if self.cleanup_status == "Verified absent":
+            self.marker.unlink(missing_ok=True)
+            self.process.unlink(missing_ok=True)
 
     def run(self, mode):
         if mode not in ("check", "deploy"):
@@ -182,7 +199,10 @@ def main(command):
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"regions={json.dumps(batch)}", file=output)
             if os.environ["MODE"] == "deploy" and prior_cleanup_confirmed(
-                Path(os.environ["RUNNER_TEMP"]) / "previous-capacity"
+                Path(os.environ["RUNNER_TEMP"]) / "previous-capacity",
+                json.loads(os.environ["SELECTED_REGIONS"]),
+                batch,
+                int(os.environ["GITHUB_RUN_ATTEMPT"]),
             ):
                 print(f"approved_attempt={os.environ['GITHUB_RUN_ATTEMPT']}", file=output)
         return

@@ -143,7 +143,24 @@ class RegionWorkflowTests(unittest.TestCase):
         previous.mkdir()
         # A single marker is extracted without an artifact directory.
         (previous / "first-1.started").write_text("first")
-        self.assertFalse(ci.prior_cleanup_confirmed(previous))
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, ["first", "next"], ["next"], 1))
+
+    def test_missing_evidence_blocks_reruns_and_later_batches(self):
+        previous = self.root / "previous-capacity"
+        selected = ["first", "second"]
+        self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, selected, 1))
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected, 2))
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, ["second"], 1))
+        self.previous_probe("first", 1).write_text('{"cleanup":"Verified absent"}')
+        self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, ["second"], 1))
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected, 2))
+        report = self.previous_probe("second", 1)
+        report.write_text('{"cleanup":"Not needed"}')
+        self.assertTrue(ci.prior_cleanup_confirmed(previous, selected, selected, 2))
+        next(previous.rglob("second-1.started")).unlink()
+        report.write_text('{"cleanup":"Unconfirmed"}')
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, selected, 2))
+        self.assertFalse(ci.prior_cleanup_confirmed(previous, selected, ["second"], 1))
 
     def test_rerunning_a_regional_job_alone_cannot_reuse_an_earlier_approval(self):
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2", MODE="deploy"), patch.object(ci, "deploy") as deploy:
@@ -155,16 +172,16 @@ class RegionWorkflowTests(unittest.TestCase):
     def test_rerun_cannot_hide_an_earlier_unresolved_probe(self):
         first = self.previous_probe("uksouth", 1)
         second = self.previous_probe("uksouth", 2)
+        self.previous_probe("northeurope", 1).write_text('{"cleanup":"Not needed"}')
         second.write_text('{"cleanup":"Verified absent"}')
-        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
-            previous = self.root / "previous-capacity"
-            self.assertFalse(ci.prior_cleanup_confirmed(previous))
-            first.write_text('{"cleanup":"Unconfirmed"}')
-            self.assertFalse(ci.prior_cleanup_confirmed(previous))
-            first.write_text('{"cleanup":"Verified absent"}')
-            self.assertTrue(ci.prior_cleanup_confirmed(previous))
-            second.write_text('{"cleanup":"Unconfirmed"}')
-            self.assertFalse(ci.prior_cleanup_confirmed(previous))
+        args = (self.root / "previous-capacity", ["uksouth", "northeurope"], ["northeurope"], 2)
+        self.assertFalse(ci.prior_cleanup_confirmed(*args))
+        first.write_text('{"cleanup":"Unconfirmed"}')
+        self.assertFalse(ci.prior_cleanup_confirmed(*args))
+        first.write_text('{"cleanup":"Verified absent"}')
+        self.assertTrue(ci.prior_cleanup_confirmed(*args))
+        second.write_text('{"cleanup":"Unconfirmed"}')
+        self.assertFalse(ci.prior_cleanup_confirmed(*args))
 
     def test_earlier_failed_probe_can_continue_only_after_verified_cleanup(self):
         report = self.previous_probe("first", 1)
@@ -172,7 +189,11 @@ class RegionWorkflowTests(unittest.TestCase):
         second.write_text('{"cleanup":"Verified absent"}')
 
         def run_batch():
-            with patch.dict(os.environ, BATCH_REGIONS="uksouth,northeurope"):
+            with patch.dict(
+                os.environ,
+                BATCH_REGIONS="uksouth,northeurope",
+                SELECTED_REGIONS='["first","second","uksouth","northeurope"]',
+            ):
                 (self.root / "output").write_text("")
                 ci.main("batch")
             outputs = dict(line.split("=", 1) for line in (self.root / "output").read_text().splitlines())
@@ -296,6 +317,58 @@ class RegionWorkflowTests(unittest.TestCase):
         flow.record(self.probe_id)
         flow.record_process("stopped")
         return flow
+
+    def test_interrupted_success_report_recovers_without_downgrading_the_result(self):
+        flow = self.stopped_workflow()
+        flow.results = dict.fromkeys(RESOURCES, "Created")
+        flow.confirm_cleanup()
+        with patch.object(flow, "render", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            flow.publish("Allocated", True)
+        self.assertTrue(flow.marker.exists())
+        self.assertEqual(flow.process.read_text(), "cleaned")
+        self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Verified absent")
+        self.assertFalse((flow.directory / "uksouth-ok.md").exists())
+        ci.main("recover")
+        ci.Azure.assert_not_called()
+        ci.main("verdict")
+        self.assertIn("Verified absent", (flow.directory / "uksouth-ok.md").read_text())
+        self.assertFalse((flow.directory / "uksouth-failed.md").exists())
+        self.assertFalse(flow.marker.exists())
+        self.assertFalse(flow.process.exists())
+
+    def test_recovery_interrupted_after_deletion_retries_only_the_report(self):
+        flow = self.stopped_workflow()
+        flow.results["azurerm_resource_group.probe"] = "Created"
+        flow.publish("Allocation unconfirmed", False)
+        with patch.object(ci, "cleanup") as cleanup:
+            with (
+                patch.object(ci.Workflow, "save_report", side_effect=KeyboardInterrupt),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                ci.main("recover")
+            self.assertTrue(flow.marker.exists())
+            self.assertEqual(flow.process.read_text(), "cleaned")
+            self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Unconfirmed")
+            ci.main("recover")
+            cleanup.assert_called_once()
+            ci.Azure.assert_called_once()
+        self.assertEqual(json.loads(flow.summary.read_text())["cleanup"], "Verified absent")
+        text = (flow.directory / "uksouth-failed.md").read_text()
+        self.assertIn("Verified absent", text)
+        self.assertIn("Resource group | No check | Created", text)
+        self.assertFalse(flow.marker.exists())
+        self.assertFalse(flow.process.exists())
+
+    def test_interruption_before_any_report_preserves_verified_cleanup(self):
+        flow = self.stopped_workflow()
+        flow.confirm_cleanup()
+        ci.main("recover")
+        ci.Azure.assert_not_called()
+        data = json.loads(flow.summary.read_text())
+        self.assertEqual(data["outcome"], "Interrupted or incomplete")
+        self.assertEqual(data["cleanup"], "Verified absent")
+        self.assertFalse(flow.marker.exists())
+        self.assertFalse(flow.process.exists())
 
     def test_fallback_rechecks_ownership_and_deletes_only_this_run(self):
         flow = self.stopped_workflow()

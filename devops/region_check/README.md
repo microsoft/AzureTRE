@@ -52,8 +52,8 @@ In read-only mode, a successful job means that no known blocker was found.
 Each batch contains one region or a pair of regions. Both jobs in a pair share one cleanup check before either can start.
 The next batch waits until every job in the previous batch finishes, including any cleanup retries.
 Each deployment job uploads a marker containing the region code before it can allocate resources.
-The checker matches markers and reports by region and attempt across all attempts of the same run.
-An unconfirmed cleanup or missing report stops the next batch from deploying.
+The checker expects one marker and one report per region for every earlier attempt and all completed batches.
+Missing evidence or unconfirmed cleanup stops the next batch from deploying.
 The workflow requests 31 days of retention for markers and sanitised reports, subject to repository limits.
 The workflow keeps Terraform state, raw diagnostics and subscription details out of these public reports.
 
@@ -61,7 +61,8 @@ If the runner survives an interruption, it signs in again and retries outstandin
 A lost runner or forced cancellation can still leave resources behind.
 In that case, look for the group with the `workflow_run` tag matching
 `<repository ID>-<run ID>-<run attempt>` and follow the ownership checks below.
-Rerun all jobs together. Rerunning a single regional job cannot reuse a previous attempt's cleanup check.
+Rerun all jobs together. A single regional job cannot reuse a previous attempt's cleanup check.
+If evidence has expired or been deleted, verify cleanup in Azure before starting a new dispatch.
 
 ## Check a subscription
 

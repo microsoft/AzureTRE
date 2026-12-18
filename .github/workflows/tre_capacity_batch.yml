@@ -10,6 +10,9 @@ on: # yamllint disable-line rule:truthy
       regions:
         type: string
         required: true
+      selected_regions:
+        type: string
+        required: true
     secrets:
       AZURE_CLIENT_ID:
         required: false
@@ -52,6 +55,7 @@ jobs:
         id: batch
         env:
           BATCH_REGIONS: ${{ inputs.regions }}
+          SELECTED_REGIONS: ${{ inputs.selected_regions }}
           MODE: ${{ inputs.mode }}
         run: python3 devops/region_check/ci.py batch
 
