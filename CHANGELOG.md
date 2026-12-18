@@ -1,6 +1,8 @@
 <!-- markdownlint-disable MD041 -->
 ## (Unreleased)
 **BREAKING CHANGES**
+* Upgrading shared Gitea to 2.0.0 or workspace Gitea to 3.0.0 requires a [force version update](docs/tre-admins/upgrading-resources.md#force-version-update). Stop Gitea first and back up MySQL and the entire `gitea-data` share together. Gitea migrates the database on startup, and rollback requires restoring those backups.
+  See the [shared Gitea](docs/tre-templates/shared-services/gitea.md#upgrading-to-version-200) and [workspace Gitea](docs/tre-templates/workspace-services/gitea.md#upgrading-to-version-300) upgrade instructions. ([#5339](https://github.com/microsoft/AzureTRE/pull/5339))
 * If the Airlock notifier shared service is installed, upgrade it to 1.0.15 directly after the upgrade to `core` 0.20.0. This upgrade is required. Azure mounts the content share of earlier notifier versions over the public network, which the core storage account no longer accepts.
   An earlier notifier fails at the first restart or configuration change of its Logic App after the core upgrade. See [Airlock notifier](docs/tre-templates/shared-services/airlock-notifier.md#storage-and-network).
   Also upgrade the Sonatype Nexus shared service to 3.11.6. Earlier versions keep the boot diagnostics of the Nexus VM in the core storage account. Until the upgrade, the boot diagnostics view of that VM does not load from outside the virtual network. ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
@@ -13,6 +15,10 @@ ENHANCEMENTS:
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 
 BUG FIXES:
+* Refresh the Alpine trust stores in Guacamole and both Gitea images. Upgrade oauth2-proxy to 7.15.6 and Gitea to 28.4.0. Gitea Actions is disabled by default. New Gitea databases use `utf8mb4` with `utf8mb4_bin`, and the repository migration helper requests repository-only tokens.
+  Both Gitea web apps disable SQL and slow-query logging to keep SQL parameters out of console logs.
+  Both Gitea web apps allow up to 30 minutes for startup, including database migrations.
+  (`tre-service-guacamole` 0.14.9, `tre-shared-service-gitea` 2.0.0, `tre-workspace-service-gitea` 3.0.0) ([#5339](https://github.com/microsoft/AzureTRE/pull/5339))
 * Change the Porter default of the AML compute instance bundle from `Standard_DS2_v3` to `Standard_D2_v3`, the same as its schema. `Standard_DS2_v3` does not exist. (`tre-user-resource-aml-compute-instance` 0.5.16) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 * Make apt on the Guacamole Linux VM use the Ubuntu archive key for the Ubuntu sources from Nexus, and make Nexus get the Ubuntu packages over HTTPS, the same as its other proxies. An upgrade does not change the apt sources of an existing VM. (`tre-service-guacamole-linuxvm` 1.4.10, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5291](https://github.com/microsoft/AzureTRE/issues/5291))
 * Create the network rules of the Gitea storage account together with the account. A separate resource set them after the create and changed them again before the delete. An upgrade removes the separate resource from the Terraform state and keeps the rules.
