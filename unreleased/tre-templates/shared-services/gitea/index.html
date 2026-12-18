@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/ms_icon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
 <script type="text/javascript">
   (function(c,l,a,r,i,t,y){
@@ -2242,6 +2242,62 @@
       
     </span>
   </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#upgrading-to-version-200" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading to version 2.0.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Upgrading to version 2.0.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#convert-the-mysql-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Convert the MySQL collation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Convert the MySQL collation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#run-the-conversion-from-a-vm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run the conversion from a VM
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replace-an-existing-unrestricted-migration-token" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replace an existing unrestricted migration token
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -4770,6 +4826,62 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#upgrading-to-version-200" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading to version 2.0.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Upgrading to version 2.0.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#convert-the-mysql-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Convert the MySQL collation
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Convert the MySQL collation">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#run-the-conversion-from-a-vm" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run the conversion from a VM
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replace-an-existing-unrestricted-migration-token" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replace an existing unrestricted migration token
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -4854,11 +4966,58 @@
 <li>If you changed the password, <code>gitea_migrate_repo.sh</code> cannot make a new access token, because it signs in with the old password from the Key Vault:
     - Do not set the Key Vault secret <code>gitea-&lt;TRE_ID&gt;-admin-token</code> to <code>null</code>.
     - Do not write the new password to <code>gitea-&lt;TRE_ID&gt;-administrator-password</code>. The next update of the service writes the old value back.
-    - To replace the token, make it with the new password on the jumpbox, and store it in the Key Vault. <code>curl</code> asks for the password:<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span>-u<span class="w"> </span>giteaadmin<span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"name": "giteaadmin-&lt;date&gt;"}'</span><span class="w"> </span>https://gitea-&lt;TRE_ID&gt;.azurewebsites.net/api/v1/users/giteaadmin/tokens
+    - To replace the token, make it with the new password on the jumpbox, and store the returned token in Key Vault only if the request succeeds. <code>curl</code> asks for the password:<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>--fail<span class="w"> </span>--show-error<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span>-u<span class="w"> </span>giteaadmin<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{"name": "giteaadmin-&lt;date&gt;", "scopes": ["write:repository"]}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>https://gitea-&lt;TRE_ID&gt;.azurewebsites.net/api/v1/users/giteaadmin/tokens
 az<span class="w"> </span>keyvault<span class="w"> </span>secret<span class="w"> </span><span class="nb">set</span><span class="w"> </span>--name<span class="w"> </span>gitea-&lt;TRE_ID&gt;-admin-token<span class="w"> </span>--vault-name<span class="w"> </span>kv-&lt;TRE_ID&gt;<span class="w"> </span>--value<span class="w"> </span>&lt;sha1<span class="w"> </span>value<span class="w"> </span>from<span class="w"> </span>the<span class="w"> </span>response&gt;
 </code></pre></div>
 </li>
 </ol>
+<h2 id="upgrading-to-version-200">Upgrading to version 2.0.0</h2>
+<p>This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default. Plan a maintenance window.</p>
+<ol>
+<li>Stop the Gitea web app so it cannot write to MySQL or the file share during backup.</li>
+<li>While the app is stopped, back up MySQL and the entire <code>gitea-data</code> file share, including configuration, repositories, and Git LFS objects. Keep both backups as a set for rollback.</li>
+<li>Use a <a href="../../../tre-admins/upgrading-resources/#force-version-update">force version update</a> to upgrade the service, then start the web app if it remains stopped.</li>
+</ol>
+<p>Gitea migrates the database on startup. To roll back after migration, stop the web app and restore both pre-upgrade backups before starting the old image.</p>
+<h3 id="convert-the-mysql-collation">Convert the MySQL collation</h3>
+<p>For upgrades from the legacy <code>utf8</code> database, complete the conversion before reopening the service for writes. Terraform preserves existing database settings during the upgrade. Fresh installs already use <code>utf8mb4</code> with <code>utf8mb4_bin</code>. If the database was converted previously, verify that its default and text columns already use <code>utf8mb4_bin</code> before skipping the conversion.</p>
+<p>Keep user and automation writes paused. Let the upgraded web app finish its startup migration, then stop it before converting the database.</p>
+<h4 id="run-the-conversion-from-a-vm">Run the conversion from a VM</h4>
+<p>Use an authorized VM with Docker, access to the deployed image in the container registry, and private DNS and network access to the service's MySQL server. Use the full deployed Gitea 28.4.0 image reference and the database host, name, and user from the web app settings. Enter the database password from its referenced Key Vault secret at the hidden prompt.</p>
+<p>The one-off container uses a temporary configuration and verifies MySQL TLS. Run this only on a trusted VM because Docker administrators on that host can read container environment variables.</p>
+<div class="highlight"><pre><span></span><code><span class="o">(</span>
+<span class="w">  </span><span class="nb">set</span><span class="w"> </span>-e
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__DB_TYPE</span><span class="o">=</span>mysql
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__HOST</span><span class="o">=</span><span class="s1">'&lt;mysql-fqdn&gt;:3306'</span>
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__NAME</span><span class="o">=</span><span class="s1">'&lt;database-name&gt;'</span>
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__USER</span><span class="o">=</span><span class="s1">'&lt;database-user&gt;'</span>
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__SSL_MODE</span><span class="o">=</span><span class="nb">true</span>
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__CHARSET_COLLATION</span><span class="o">=</span>utf8mb4_bin
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__LOG_SQL</span><span class="o">=</span><span class="nb">false</span>
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__database__SLOW_QUERY_THRESHOLD</span><span class="o">=</span>0s
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span><span class="nv">GITEA__security__INSTALL_LOCK</span><span class="o">=</span><span class="nb">true</span>
+<span class="w">  </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span>-s<span class="w"> </span>-p<span class="w"> </span><span class="s1">'MySQL password: '</span><span class="w"> </span>GITEA__database__PASSWD
+<span class="w">  </span><span class="nb">printf</span><span class="w"> </span><span class="s1">'\n'</span>
+<span class="w">  </span><span class="nb">export</span><span class="w"> </span>GITEA__database__PASSWD
+
+<span class="w">  </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>--entrypoint<span class="w"> </span>/bin/sh<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--env<span class="w"> </span>GITEA__database__DB_TYPE<span class="w"> </span>--env<span class="w"> </span>GITEA__database__HOST<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--env<span class="w"> </span>GITEA__database__NAME<span class="w"> </span>--env<span class="w"> </span>GITEA__database__USER<span class="w"> </span>--env<span class="w"> </span>GITEA__database__PASSWD<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--env<span class="w"> </span>GITEA__database__SSL_MODE<span class="w"> </span>--env<span class="w"> </span>GITEA__database__CHARSET_COLLATION<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--env<span class="w"> </span>GITEA__database__LOG_SQL<span class="w"> </span>--env<span class="w"> </span>GITEA__database__SLOW_QUERY_THRESHOLD<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--env<span class="w"> </span>GITEA__security__INSTALL_LOCK<span class="w"> </span><span class="s1">'&lt;deployed-gitea-image&gt;'</span><span class="w"> </span>-ec<span class="w"> </span><span class="s1">'</span>
+<span class="s1">      umask 077</span>
+<span class="s1">      install -d -m 0700 -o git -g git /data/gitea /data/gitea/conf</span>
+<span class="s1">      su-exec git environment-to-ini --config /data/gitea/conf/app.ini</span>
+<span class="s1">      exec su-exec git gitea --config /data/gitea/conf/app.ini doctor convert</span>
+<span class="s1">    '</span>
+<span class="o">)</span>
+</code></pre></div>
+<p>After conversion, start the web app and sign in as an administrator. In <strong>Site Administration → Dashboard</strong>, run <strong>Sync missed branches from git data to databases</strong>. Verify branch listing in the UI or API before resuming writes.</p>
+<h3 id="replace-an-existing-unrestricted-migration-token">Replace an existing unrestricted migration token</h3>
+<p>Create an access token with the <code>write:repository</code> scope using the <a href="#upgrading-to-version-126">token creation command above</a>. Give it a new name and update the <code>gitea-&lt;TRE_ID&gt;-admin-token</code> Key Vault secret with its value. Verify the migration helper can use the replacement, then revoke the old token in Gitea.</p>
 
 
 

@@ -25,7 +25,7 @@
       
       
       <link rel="icon" href="../../../assets/ms_icon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -55,7 +55,7 @@
       
     
     
-    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
 <script type="text/javascript">
   (function(c,l,a,r,i,t,y){
@@ -1942,6 +1942,34 @@
       
     </span>
   </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#upgrading-to-version-300" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading to version 3.0.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Upgrading to version 3.0.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#convert-the-mysql-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Convert the MySQL collation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -4748,6 +4776,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#upgrading-to-version-300" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Upgrading to version 3.0.0
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Upgrading to version 3.0.0">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#convert-the-mysql-collation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Convert the MySQL collation
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -4838,6 +4894,20 @@ The issues, pull requests and releases stay in MySQL, and the LFS files stay on 
 <li>Delete the storage account <code>stgsvc&lt;id&gt;</code> in the workspace resource group. This deletes the Gitea data on the share.</li>
 <li>Delete the workspace service again. Terraform removes the share from its state, because the account does not exist.</li>
 </ol>
+<h2 id="upgrading-to-version-300">Upgrading to version 3.0.0</h2>
+<p>This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default. Plan a maintenance window.</p>
+<p>If upgrading from before 2.0.0, mirror any repositories and wikis on the container disk before stopping the web app. See <a href="#repositories-on-the-file-share">Repositories on the file share</a>.</p>
+<ol>
+<li>Stop the Gitea web app so it cannot write to MySQL or the file share during backup.</li>
+<li>While the app is stopped, back up MySQL and the entire <code>gitea-data</code> file share, including configuration, repositories, and Git LFS objects. Keep both backups as a set for rollback.</li>
+<li>Use a <a href="../../../tre-admins/upgrading-resources/#force-version-update">force version update</a> to upgrade the service, then start the web app if it remains stopped.</li>
+</ol>
+<p>Gitea migrates the database on startup. To roll back after migration, stop the web app and restore both pre-upgrade backups before starting the old image.</p>
+<h3 id="convert-the-mysql-collation">Convert the MySQL collation</h3>
+<p>For upgrades from the legacy <code>utf8</code> database, complete the conversion before reopening the service for writes. Terraform preserves existing database settings during the upgrade. Fresh installs already use <code>utf8mb4</code> with <code>utf8mb4_bin</code>. If the database was converted previously, verify that its default and text columns already use <code>utf8mb4_bin</code> before skipping the conversion.</p>
+<p>Keep user and automation writes paused. Let the upgraded web app finish its startup migration, then stop it before converting the database.</p>
+<p>Run the <a href="../../shared-services/gitea/#run-the-conversion-from-a-vm">one-off MySQL conversion</a> from an authorized VM with private connectivity to this workspace's MySQL server. Use the workspace service's deployed image and database settings.</p>
+<p>After conversion, start the web app and sign in as an administrator. In <strong>Site Administration → Dashboard</strong>, run <strong>Sync missed branches from git data to databases</strong>. Verify branch listing in the UI or API before resuming writes.</p>
 
 
 
