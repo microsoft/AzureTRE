@@ -877,6 +877,17 @@ async def create_user_resource(
         logger.exception("User not authorized to use template")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
 
+    if (
+        resource_template.allowedWorkspaceTemplates
+        and workspace.templateName not in resource_template.allowedWorkspaceTemplates
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Template '{resource_template.name}' cannot be used in a workspace of type '{workspace.templateName}'"
+            ),
+        )
+
     # Get the workspace subscription id (if set)
     if workspace.properties.get("workspace_subscription_id"):
         user_resource.properties["workspace_subscription_id"] = workspace.properties["workspace_subscription_id"]
