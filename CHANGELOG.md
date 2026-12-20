@@ -15,6 +15,8 @@ ENHANCEMENTS:
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 
 BUG FIXES:
+* Restrict the import review VM to workspaces created from `tre-workspace-airlock-import-review`. The workspace-scoped template list and create route enforce the restriction. Existing deployments must re-register the bundle to store the allowlist:
+  `make user_resource_bundle WORKSPACE_SERVICE=guacamole BUNDLE=guacamole-azure-import-reviewvm`. (`api` 0.29.1, `tre-service-guacamole-import-reviewvm` 2.0.7) ([#4680](https://github.com/microsoft/AzureTRE/issues/4680))
 * Update `cross-spawn` from 7.0.6 to 7.1.2 in the UI lint tooling and GitHub workflow tests. (`ui` 0.10.5, GitHub scripts 1.1.6) ([#5350](https://github.com/microsoft/AzureTRE/issues/5350))
 * Refresh the Alpine trust stores in Guacamole and both Gitea images. Upgrade oauth2-proxy to 7.15.6 and Gitea to 28.4.0. Gitea Actions is disabled by default. New Gitea databases use `utf8mb4` with `utf8mb4_bin`, and the repository migration helper requests repository-only tokens.
   Both Gitea web apps disable SQL and slow-query logging to keep SQL parameters out of console logs.

@@ -35,6 +35,7 @@ Having the template in place. Deploy a new workspace using that template that wi
 ```bash
 make user_resource_bundle WORKSPACE_SERVICE=guacamole BUNDLE=guacamole-azure-import-reviewvm
 ```
+The import review VM template is only offered in workspaces created from `tre-workspace-airlock-import-review`.
 Note: TRE Admin permissions are required to register the template
 
 For export:

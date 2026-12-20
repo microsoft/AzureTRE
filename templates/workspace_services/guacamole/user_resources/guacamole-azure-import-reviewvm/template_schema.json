@@ -8,6 +8,9 @@
   "authorizedRoles": [
     "AirlockManager"
   ],
+  "allowedWorkspaceTemplates": [
+    "tre-workspace-airlock-import-review"
+  ],
   "properties": {
     "os_image": {
       "type": "string",
