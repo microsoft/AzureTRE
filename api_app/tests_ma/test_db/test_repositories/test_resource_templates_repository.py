@@ -76,6 +76,30 @@ async def test_create_workspace_template_succeeds_without_required(uuid_mock, sa
     assert expected_resource_template == returned_template
 
 
+@pytest.mark.parametrize(
+    ("allowed_workspace_templates", "expected"),
+    [
+        (
+            ["tre-workspace-base", "tre-workspace-airlock-import-review"],
+            ["tre-workspace-base", "tre-workspace-airlock-import-review"],
+        ),
+        (None, []),
+        ([], []),
+    ],
+)
+@patch("db.repositories.resource_templates.ResourceTemplateRepository.save_item")
+async def test_create_template_stores_allowed_workspace_templates(
+    save_item_mock, resource_template_repo, input_workspace_template, allowed_workspace_templates, expected
+):
+    if allowed_workspace_templates is not None:
+        input_workspace_template.json_schema["allowedWorkspaceTemplates"] = allowed_workspace_templates
+
+    returned_template = await resource_template_repo.create_template(input_workspace_template, ResourceType.Workspace)
+
+    assert returned_template.allowedWorkspaceTemplates == expected
+    save_item_mock.assert_called_once_with(returned_template)
+
+
 @patch("db.repositories.resource_templates.ResourceTemplateRepository.save_item")
 @patch("uuid.uuid4")
 async def test_create_workspace_template_preserves_json_schema_metadata(

@@ -152,6 +152,7 @@ class ResourceTemplateRepository(BaseRepository):
             "current": template_input.current,
             "required": template_input.json_schema.get("required", []),
             "authorizedRoles": template_input.json_schema.get("authorizedRoles", []),
+            "allowedWorkspaceTemplates": template_input.json_schema.get("allowedWorkspaceTemplates", []),
             "properties": template_input.json_schema["properties"],
             "customActions": template_input.customActions,
         }
