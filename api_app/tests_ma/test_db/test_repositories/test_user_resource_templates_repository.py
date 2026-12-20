@@ -141,7 +141,7 @@ async def test_create_user_resource_template_item_calls_create_item_with_the_cor
 
 @patch("db.repositories.resource_templates.ResourceTemplateRepository.query")
 async def test_get_template_infos_for_user_resources_queries_db(query_mock, resource_template_repo):
-    expected_query = "SELECT c.name, c.title, c.description, c.authorizedRoles FROM c WHERE c.resourceType = @resourceType AND c.current = true AND c.parentWorkspaceService = @parentWorkspaceService"
+    expected_query = "SELECT c.name, c.title, c.description, c.authorizedRoles, c.allowedWorkspaceTemplates FROM c WHERE c.resourceType = @resourceType AND c.current = true AND c.parentWorkspaceService = @parentWorkspaceService"
     expected_parameters = [
         {"name": "@resourceType", "value": ResourceType.UserResource},
         {"name": "@parentWorkspaceService", "value": "parent_service"},

@@ -43,7 +43,11 @@ class ResourceTemplateRepository(BaseRepository):
             return enrich_user_resource_template(template, is_update=is_update)
 
     async def get_templates_information(
-        self, resource_type: ResourceType, user_roles: Optional[List[str]] = None, parent_service_name: str = ""
+        self,
+        resource_type: ResourceType,
+        user_roles: Optional[List[str]] = None,
+        parent_service_name: str = "",
+        workspace_template_name: Optional[str] = None,
     ) -> List[ResourceTemplateInformation]:
         """
         Returns name/title/description for all current resource_type templates
@@ -51,13 +55,21 @@ class ResourceTemplateRepository(BaseRepository):
         :param user_roles: If set, only return templates that the user is authorized to use.
                            template.authorizedRoles should contain at least one of user_roles
         """
-        query = "SELECT c.name, c.title, c.description, c.authorizedRoles FROM c WHERE c.resourceType = @resourceType AND c.current = true"
+        query = "SELECT c.name, c.title, c.description, c.authorizedRoles, c.allowedWorkspaceTemplates FROM c WHERE c.resourceType = @resourceType AND c.current = true"
         parameters = [{"name": "@resourceType", "value": resource_type}]
         if resource_type == ResourceType.UserResource:
             query += " AND c.parentWorkspaceService = @parentWorkspaceService"
             parameters.append({"name": "@parentWorkspaceService", "value": parent_service_name})
         template_infos = await self.query(query=query, parameters=parameters)
         templates = [TypeAdapter(ResourceTemplateInformation).validate_python(info) for info in template_infos]
+
+        if workspace_template_name is not None:
+            templates = [
+                template
+                for template in templates
+                if not template.allowedWorkspaceTemplates
+                or workspace_template_name in template.allowedWorkspaceTemplates
+            ]
 
         if not user_roles:
             return templates

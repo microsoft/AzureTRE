@@ -438,7 +438,10 @@ async def get_user_resource_templates(
     user=Depends(require_workspace_owner_or_researcher_or_airlock_manager_or_tre_admin),
 ) -> ResourceTemplateInformationInList:
     template_infos = await template_repo.get_templates_information(
-        ResourceType.UserResource, user.roles, service_template_name
+        ResourceType.UserResource,
+        user.roles,
+        service_template_name,
+        workspace_template_name=workspace.templateName,
     )
     return ResourceTemplateInformationInList(templates=template_infos)
 

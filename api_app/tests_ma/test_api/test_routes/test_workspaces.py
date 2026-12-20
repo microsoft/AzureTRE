@@ -2513,7 +2513,12 @@ class TestWorkspaceServiceRoutesThatRequireOwnerOrResearcherRights:
         "api.routes.workspaces.ResourceTemplateRepository.get_templates_information",
         return_value=[ResourceTemplateInformation(name="test")],
     )
-    async def test_get_user_resource_templates_returns_templates(self, _, __, app, client):
+    async def test_get_user_resource_templates_returns_templates(
+        self, get_templates_information_mock, get_workspace_mock, app, client
+    ):
+        workspace = sample_workspace()
+        get_workspace_mock.return_value = workspace
+
         response = await client.get(
             app.url_path_for(
                 strings.API_GET_USER_RESOURCE_TEMPLATES_IN_WORKSPACE,
@@ -2522,6 +2527,8 @@ class TestWorkspaceServiceRoutesThatRequireOwnerOrResearcherRights:
             )
         )
         assert response.status_code == status.HTTP_200_OK
+        get_templates_information_mock.assert_called_once()
+        assert get_templates_information_mock.call_args.kwargs["workspace_template_name"] == workspace.templateName
 
     # [GET] /workspaces/{workspace_id}/workspace-services
     @patch("api.routes.workspaces.enrich_resources_with_available_upgrades", return_value=None)

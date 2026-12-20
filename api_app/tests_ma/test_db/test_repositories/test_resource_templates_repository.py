@@ -281,6 +281,93 @@ async def test_get_templates_information_returns_only_templates_user_can_access(
     assert result[1].name == "template3"
 
 
+@patch("db.repositories.resource_templates.ResourceTemplateRepository.query")
+async def test_get_templates_information_filters_by_workspace_template_name(query_mock, resource_template_repo):
+    query_mock.return_value = [
+        {
+            "name": "matching",
+            "title": "matching",
+            "description": "",
+            "allowedWorkspaceTemplates": ["tre-workspace-base"],
+        },
+        {
+            "name": "not-matching",
+            "title": "not matching",
+            "description": "",
+            "allowedWorkspaceTemplates": ["tre-workspace-airlock-import-review"],
+        },
+        {"name": "none", "title": "none", "description": "", "allowedWorkspaceTemplates": None},
+        {"name": "missing", "title": "missing", "description": ""},
+        {"name": "empty", "title": "empty", "description": "", "allowedWorkspaceTemplates": []},
+    ]
+
+    result = await resource_template_repo.get_templates_information(
+        ResourceType.UserResource, workspace_template_name="tre-workspace-base"
+    )
+
+    assert [template.name for template in result] == ["matching", "none", "missing", "empty"]
+
+
+@patch("db.repositories.resource_templates.ResourceTemplateRepository.query")
+async def test_get_templates_information_without_workspace_template_name_does_not_filter(
+    query_mock, resource_template_repo
+):
+    query_mock.return_value = [
+        {
+            "name": "restricted",
+            "title": "restricted",
+            "description": "",
+            "allowedWorkspaceTemplates": ["tre-workspace-airlock-import-review"],
+        }
+    ]
+
+    result = await resource_template_repo.get_templates_information(ResourceType.UserResource)
+
+    assert [template.name for template in result] == ["restricted"]
+
+
+@patch("db.repositories.resource_templates.ResourceTemplateRepository.query")
+async def test_get_templates_information_combines_workspace_and_role_filters(query_mock, resource_template_repo):
+    query_mock.return_value = [
+        {
+            "name": "allowed",
+            "title": "allowed",
+            "description": "",
+            "authorizedRoles": ["researcher"],
+            "allowedWorkspaceTemplates": ["tre-workspace-base"],
+        },
+        {
+            "name": "wrong-role",
+            "title": "wrong role",
+            "description": "",
+            "authorizedRoles": ["admin"],
+            "allowedWorkspaceTemplates": ["tre-workspace-base"],
+        },
+        {
+            "name": "wrong-workspace",
+            "title": "wrong workspace",
+            "description": "",
+            "authorizedRoles": ["researcher"],
+            "allowedWorkspaceTemplates": ["tre-workspace-airlock-import-review"],
+        },
+        {
+            "name": "empty-allowlist",
+            "title": "empty allowlist",
+            "description": "",
+            "authorizedRoles": ["researcher"],
+            "allowedWorkspaceTemplates": [],
+        },
+    ]
+
+    result = await resource_template_repo.get_templates_information(
+        ResourceType.UserResource,
+        ["researcher"],
+        workspace_template_name="tre-workspace-base",
+    )
+
+    assert [template.name for template in result] == ["allowed", "empty-allowlist"]
+
+
 @patch("db.repositories.resource_templates.ResourceTemplateRepository.save_item")
 @patch("uuid.uuid4")
 async def test_create_workspace_template_item_calls_create_item_with_the_correct_parameters(

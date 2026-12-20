@@ -25,6 +25,10 @@ class ResourceTemplateInformation(BaseModel):
         title="If not empty, the user is required to have one of these roles to install the template",
         default_factory=list,
     )
+    allowedWorkspaceTemplates: Optional[List[str]] = Field(
+        title="If not empty, the template can only be used in these workspace templates",
+        default_factory=list,
+    )
 
 
 class ResourceTemplateInformationInList(BaseModel):
