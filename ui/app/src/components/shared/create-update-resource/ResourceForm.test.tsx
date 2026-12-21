@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ResourceForm } from "./ResourceForm";
 import { Resource } from "../../../models/resource";
 import { ResourceType } from "../../../models/resourceType";
@@ -202,5 +202,49 @@ describe("ResourceForm validation and submission", () => {
       "test-etag",
     );
     expect(apiCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders field-level errors under checkbox and dropdown fields without duplicating text-field errors", async () => {
+    const choiceTemplate = {
+      name: "choice-template",
+      type: "object",
+      title: "Resource",
+      required: ["display_name", "accept_terms", "tier"],
+      properties: {
+        display_name: { type: "string", title: "Name", minLength: 1 },
+        accept_terms: { type: "boolean", title: "Accept terms", enum: [true], default: false },
+        tier: { type: "string", title: "Tier", enum: ["basic", "standard"] },
+      },
+      uiSchema: { "ui:order": ["*"] },
+    };
+    apiCall.mockImplementation(async (_path, method) =>
+      method === "GET" ? structuredClone(choiceTemplate) : { operation },
+    );
+
+    const onCreateResource = vi.fn();
+    const { container } = render(
+      <ResourceForm
+        templateName="choice-template"
+        templatePath={templatePath}
+        resourcePath="/workspaces"
+        onCreateResource={onCreateResource}
+      />,
+    );
+
+    const nameInput = await screen.findByRole("textbox", { name: /^Name/ });
+    await screen.findByRole("checkbox", { name: /^Accept terms/ });
+    fireEvent.submit(container.querySelector("form")!);
+
+    await waitFor(() => {
+      const checkboxError = container.querySelector("#root_accept_terms__error");
+      const dropdownError = container.querySelector("#root_tier__error");
+      expect(checkboxError?.textContent).toMatch(/allowed values/);
+      expect(dropdownError?.textContent).toMatch(/must have required property/);
+      expect(container.querySelector("#root_display_name__error")).toBeNull();
+      const nameField = nameInput.closest(".field-string") as HTMLElement;
+      expect(within(nameField).getAllByText(/must have required property 'Name'/)).toHaveLength(1);
+    });
+    expect(apiCall).toHaveBeenCalledTimes(1);
+    expect(onCreateResource).not.toHaveBeenCalled();
   });
 });
