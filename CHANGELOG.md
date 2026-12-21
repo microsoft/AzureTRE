@@ -15,6 +15,7 @@ ENHANCEMENTS:
   (`tre-shared-service-admin-vm` 0.5.8, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5289](https://github.com/microsoft/AzureTRE/issues/5289))
 
 BUG FIXES:
+* Close Service Bus status queue senders with `async with` in the resource processor runner so AMQP connections are not leaked. (`resource_processor` 0.13.18) ([#5332](https://github.com/microsoft/AzureTRE/issues/5332))
 * Refresh the Alpine trust stores in Guacamole and both Gitea images. Upgrade oauth2-proxy to 7.15.6 and Gitea to 28.4.0. Gitea Actions is disabled by default. New Gitea databases use `utf8mb4` with `utf8mb4_bin`, and the repository migration helper requests repository-only tokens.
   Both Gitea web apps disable SQL and slow-query logging to keep SQL parameters out of console logs.
   Both Gitea web apps allow up to 30 minutes for startup, including database migrations.

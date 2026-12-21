@@ -10,6 +10,8 @@ from vmss_porter.runner import (
     check_runners,
     runner,
     run_porter,
+    send_execution_store_failure,
+    send_recorded_status,
     worker_config,
     _cleanup_param_set,
 )
@@ -117,6 +119,14 @@ async def setup_service_bus_client_and_credential(mock_service_bus_client, mock_
     mock_service_bus_client.return_value.__aenter__ = AsyncMock(return_value=mock_service_bus_client_instance)
     mock_service_bus_client.return_value.__aexit__ = AsyncMock(return_value=False)
     return mock_service_bus_client_instance, mock_credential
+
+
+def async_sender(sender=None):
+    if sender is None:
+        sender = AsyncMock()
+    sender.__aenter__ = AsyncMock(return_value=sender)
+    sender.__aexit__ = AsyncMock(return_value=False)
+    return sender
 
 
 @pytest.mark.asyncio
@@ -438,7 +448,7 @@ async def test_invoke_porter_action(
     mock_service_bus_message_generator, mock_run_porter, mock_build_porter_command, mock_service_bus_client
 ):
     """Test invoking a porter action."""
-    mock_sb_sender = AsyncMock()
+    mock_sb_sender = async_sender()
     mock_service_bus_client.get_queue_sender.return_value = mock_sb_sender
 
     config = {"deployment_status_queue": "test_queue"}
@@ -459,7 +469,7 @@ async def test_invoke_porter_action_failure(
 ):
     """Test invoking a porter action with failure."""
     mock_sb_client = AsyncMock(spec=ServiceBusClient)
-    mock_sb_sender = AsyncMock()
+    mock_sb_sender = async_sender()
     mock_sb_client.get_queue_sender.return_value = mock_sb_sender
 
     config = {"deployment_status_queue": "test_queue"}
@@ -488,7 +498,7 @@ async def test_invoke_porter_action_cleanup_error_is_non_blocking(
 ):
     """Cleanup exceptions should not mask porter command failure handling."""
     mock_sb_client = AsyncMock(spec=ServiceBusClient)
-    mock_sb_sender = AsyncMock()
+    mock_sb_sender = async_sender()
     mock_sb_client.get_queue_sender.return_value = mock_sb_sender
 
     config = {"deployment_status_queue": "test_queue"}
@@ -510,7 +520,7 @@ async def test_invoke_porter_action_upgrade_failure(
 ):
     """Test invoking a porter action with upgrade failure."""
     mock_sb_client = AsyncMock(spec=ServiceBusClient)
-    mock_sb_sender = AsyncMock()
+    mock_sb_sender = async_sender()
     mock_sb_client.get_queue_sender.return_value = mock_sb_sender
 
     config = {"deployment_status_queue": "test_queue"}
@@ -534,7 +544,7 @@ async def test_invoke_porter_action_upgrade_failure_install_failure(
 ):
     """Test invoking a porter action with upgrade and install failure."""
     mock_sb_client = AsyncMock(spec=ServiceBusClient)
-    mock_sb_sender = AsyncMock()
+    mock_sb_sender = async_sender()
     mock_sb_client.get_queue_sender.return_value = mock_sb_sender
 
     config = {"deployment_status_queue": "test_queue"}
@@ -572,7 +582,7 @@ async def test_invoke_porter_action_upgrade_failure_install_failure(
 async def test_invoke_porter_action_nonzero_exit_without_confirmed_absence_reports_failure(
     action, expected_status, error
 ):
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     config = {"deployment_status_queue": "test_queue"}
@@ -610,7 +620,7 @@ async def test_invoke_porter_action_custom_action(
 ):
     """Test invoking a porter custom action."""
     mock_sb_client = AsyncMock(spec=ServiceBusClient)
-    mock_sb_sender = AsyncMock()
+    mock_sb_sender = async_sender()
     mock_sb_client.get_queue_sender.return_value = mock_sb_sender
 
     config = {"deployment_status_queue": "test_queue"}
@@ -723,7 +733,7 @@ async def test_run_porter_success(mock_run_command_helper):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["install", "upgrade", "uninstall", "start"])
 async def test_parameter_discovery_failure_stops_before_porter_action(tmp_path, action):
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     msg = {
@@ -850,7 +860,7 @@ async def test_invoke_porter_action_reports_legacy_guard_and_cleans_up(tmp_path)
         "deployment_status_queue": "status",
     }
     msg_body = {"id": "resource", "action": "uninstall", "operationId": "operation", "stepId": "step"}
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     responses = [(0, None, None)] * 5 + [
@@ -888,7 +898,7 @@ async def test_uninstall_storage_failure_after_parameter_check_preserves_failure
         "deployment_status_queue": "status",
     }
     msg_body = {"id": "resource", "action": "uninstall", "operationId": "operation", "stepId": "step"}
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     error = "could not find installation /resource: could not read storage schema document: DeadlineExceeded"
@@ -962,7 +972,7 @@ async def test_uninstall_missing_installation_requires_fresh_confirmation(tmp_pa
         "deployment_status_queue": "status",
     }
     message = {"id": "resource", "action": "uninstall", "operationId": "operation", "stepId": "step"}
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     error = "could not find installation /resource: installation does not exist"
@@ -1194,7 +1204,7 @@ async def test_get_porter_outputs_keeps_a_value_that_is_not_json(value, expected
 async def test_invoke_porter_action_sends_outputs_as_a_list(output_result, expected_status):
     # The API model reads outputs as a list. A dict fails validation, so the
     # API never records the status and the operation stays in progress.
-    sender = AsyncMock()
+    sender = async_sender()
     client = Mock()
     client.get_queue_sender.return_value = sender
     config = {"deployment_status_queue": "test_queue"}
@@ -1361,7 +1371,7 @@ async def test_no_access_to_the_execution_record_fails_the_step(
     mock_service_bus_client, mock_keep_renewed, status_code, reason
 ):
     client, receiver = session_receiver(mock_service_bus_client, VALID_REQUEST)
-    client.get_queue_sender.return_value.send_messages = AsyncMock()
+    async_sender(client.get_queue_sender.return_value).send_messages = AsyncMock()
     config = {"resource_request_queue": "q", "deployment_status_queue": "status"}
 
     with failing_lease(status_code, reason), patch("vmss_porter.runner.run_step") as run_step:
@@ -1380,7 +1390,7 @@ async def test_a_short_storage_failure_leaves_the_message_for_a_redelivery(
     mock_service_bus_client, mock_keep_renewed, mock_logger
 ):
     client, receiver = session_receiver(mock_service_bus_client, VALID_REQUEST)
-    client.get_queue_sender.return_value.send_messages = AsyncMock()
+    async_sender(client.get_queue_sender.return_value).send_messages = AsyncMock()
 
     with (
         failing_lease(503, "Server Busy"),
@@ -1393,3 +1403,45 @@ async def test_a_short_storage_failure_leaves_the_message_for_a_redelivery(
     client.get_queue_sender.return_value.send_messages.assert_not_awaited()
     receiver.complete_message.assert_not_awaited()
     assert "with HTTP 503" in mock_logger.error.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_status_senders_are_closed_via_async_context_manager():
+    config = {"deployment_status_queue": "status"}
+    msg_body = {"id": "resource-1", "action": "install", "stepId": "step-1", "operationId": "op-1"}
+
+    # 1. send_execution_store_failure
+    sender = async_sender()
+    client = Mock(get_queue_sender=Mock(return_value=sender))
+    await send_execution_store_failure(msg_body, HttpResponseError(message="Forbidden"), client, config)
+    sender.__aenter__.assert_awaited_once()
+    sender.__aexit__.assert_awaited_once()
+
+    # 2. send_execution_store_failure closes sender even if send_messages raises
+    failing_sender = async_sender()
+    failing_sender.send_messages = AsyncMock(side_effect=RuntimeError("send failed"))
+    failing_client = Mock(get_queue_sender=Mock(return_value=failing_sender))
+    with pytest.raises(RuntimeError, match="send failed"):
+        await send_execution_store_failure(msg_body, HttpResponseError(message="Forbidden"), failing_client, config)
+    failing_sender.__aenter__.assert_awaited_once()
+    failing_sender.__aexit__.assert_awaited_once()
+
+    # 3. send_recorded_status
+    recorded_sender = async_sender()
+    recorded_client = Mock(get_queue_sender=Mock(return_value=recorded_sender))
+    result = await send_recorded_status(msg_body, {"status": "deployed", "message": "done"}, recorded_client, config)
+    assert result is True
+    recorded_sender.__aenter__.assert_awaited_once()
+    recorded_sender.__aexit__.assert_awaited_once()
+
+    # 4. invoke_porter_action
+    action_sender = async_sender()
+    action_client = Mock(get_queue_sender=Mock(return_value=action_sender))
+    with (
+        patch("vmss_porter.runner.build_porter_command", return_value=([["porter", "install"]], None, "params", None)),
+        patch("vmss_porter.runner.build_porter_command_for_outputs", return_value=[["porter", "output", "list"]]),
+        patch("vmss_porter.runner.run_porter", side_effect=[(0, "", None), (0, "[]", None)]),
+    ):
+        assert await invoke_porter_action(msg_body, action_client, config) is True
+    action_sender.__aenter__.assert_awaited_once()
+    action_sender.__aexit__.assert_awaited_once()

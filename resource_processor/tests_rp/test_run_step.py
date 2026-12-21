@@ -20,6 +20,8 @@ CONFIG = {"deployment_status_queue": "status"}
 
 def service_bus():
     sender = MagicMock(send_messages=AsyncMock())
+    sender.__aenter__ = AsyncMock(return_value=sender)
+    sender.__aexit__ = AsyncMock(return_value=False)
     return MagicMock(get_queue_sender=MagicMock(return_value=sender)), sender
 
 
