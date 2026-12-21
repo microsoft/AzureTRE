@@ -82,3 +82,25 @@ If you want to delete such a service:
 
 1. Delete the storage account `stgsvc<id>` in the workspace resource group. This deletes the Gitea data on the share.
 2. Delete the workspace service again. Terraform removes the share from its state, because the account does not exist.
+
+## Upgrading to version 3.0.0
+
+This release upgrades Gitea to 28.4.0 and disables Gitea Actions by default. Plan a maintenance window.
+
+If upgrading from before 2.0.0, mirror any repositories and wikis on the container disk before stopping the web app. See [Repositories on the file share](#repositories-on-the-file-share).
+
+1. Stop the Gitea web app so it cannot write to MySQL or the file share during backup.
+2. While the app is stopped, back up MySQL and the entire `gitea-data` file share, including configuration, repositories, and Git LFS objects. Keep both backups as a set for rollback.
+3. Use a [force version update](../../tre-admins/upgrading-resources.md#force-version-update) to upgrade the service, then start the web app if it remains stopped.
+
+Gitea migrates the database on startup. To roll back after migration, stop the web app and restore both pre-upgrade backups before starting the old image.
+
+### Convert the MySQL collation
+
+For upgrades from the legacy `utf8` database, complete the conversion before reopening the service for writes. Terraform preserves existing database settings during the upgrade. Fresh installs already use `utf8mb4` with `utf8mb4_bin`. If the database was converted previously, verify that its default and text columns already use `utf8mb4_bin` before skipping the conversion.
+
+Keep user and automation writes paused. Let the upgraded web app finish its startup migration, then stop it before converting the database.
+
+Run the [one-off MySQL conversion](../shared-services/gitea.md#run-the-conversion-from-a-vm) from an authorized VM with private connectivity to this workspace's MySQL server. Use the workspace service's deployed image and database settings.
+
+After conversion, start the web app and sign in as an administrator. In **Site Administration → Dashboard**, run **Sync missed branches from git data to databases**. Verify branch listing in the UI or API before resuming writes.

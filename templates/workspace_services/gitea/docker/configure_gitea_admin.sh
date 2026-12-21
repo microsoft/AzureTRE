@@ -1,5 +1,5 @@
 #!/bin/bash
-# configure_gitea.sh runs this script as the gitea user. The web app sends its output to Log Analytics.
+# configure_gitea.sh runs this script as the git user. The web app sends its output to Log Analytics.
 # Exit status 10 means that the OIDC settings changed and that Gitea must restart to use them.
 
 # Gitea prints the full command line when a command fails, so hide the secrets in its output.

@@ -183,7 +183,7 @@ class GiteaBundleContractTests(unittest.TestCase):
                 run_script(
                     START_SCRIPT,
                     folder,
-                    {"curl": "echo 200\n", "su": f"exit {status}\n", "s6-svc": f'echo "$*" >> "{calls}"\n'},
+                    {"curl": "echo 200\n", "su-exec": f"exit {status}\n", "s6-svc": f'echo "$*" >> "{calls}"\n'},
                     {"GITEA_USERNAME": "giteaadmin"},
                 )
                 self.assertEqual(calls.read_text() if calls.exists() else "", "-d /etc/s6/gitea\n" if stops else "")

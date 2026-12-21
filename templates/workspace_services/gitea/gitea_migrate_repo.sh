@@ -69,11 +69,14 @@ then
   password=$(jq -r '.value' <<< "$response")
 
   credentials=$username:$password
-  data='{"name": "'${username}'"}'
+  data=$(jq -n --arg name "$username" '{name: $name, scopes: ["write:repository"]}')
   url=${giteaUrl}/api/v1/users/${username}/tokens
   # Create new access token
-  response=$(curl -X POST -H "Content-Type: application/json" -k -d "${data}" -u "${credentials}" "${url}")
-  token=$(jq -r '.sha1' <<< "$response")
+  response=$(curl --fail --silent --show-error -X POST -H "Content-Type: application/json" -d "${data}" -u "${credentials}" "${url}")
+  if ! token=$(jq -er '.sha1 | strings | select(length > 0)' <<< "$response"); then
+    echo "Gitea did not return an access token" >&2
+    exit 1
+  fi
   # Store access token to keyvault
   az keyvault secret set --name "$tokenSecretName" --vault-name "$keyVaultName" --value "$token" > /dev/null
 fi
@@ -96,9 +99,9 @@ repo='{
 }'
 
 # Mirror repository
-url="${giteaUrl}/api/v1/repos/migrate?access_token=${token}"
+url="${giteaUrl}/api/v1/repos/migrate"
 
-response=$(curl -X POST "${url}" -H "accept: application/json" -H "Content-Type: application/json" -k -d "${repo}")
+response=$(curl --fail --silent --show-error -X POST "${url}" -H "accept: application/json" -H "Content-Type: application/json" -H "Authorization: token $token" -d "${repo}")
 echo "$response"
 
 # Additional settings
@@ -111,7 +114,7 @@ repo_settings='{
 }'
 
 # Set additional repository parameters
-url="${giteaUrl}/api/v1/repos/${username}/${github_repo##*/}?access_token=${token}"
+url="${giteaUrl}/api/v1/repos/${username}/${github_repo##*/}"
 
-response=$(curl -X PATCH "${url}" -H "accept: application/json" -H "Content-Type: application/json" -k -d "${repo_settings}")
+response=$(curl --fail --silent --show-error -X PATCH "${url}" -H "accept: application/json" -H "Content-Type: application/json" -H "Authorization: token $token" -d "${repo_settings}")
 echo "$response"
