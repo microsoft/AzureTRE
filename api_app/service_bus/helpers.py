@@ -233,6 +233,7 @@ async def try_patch(
         resource_history_repo=resource_history_repo,
         user=user,
         resource_action=template_step.resourceAction,
+        allow_pipeline_properties=True,
     )
 
     return resource_to_send

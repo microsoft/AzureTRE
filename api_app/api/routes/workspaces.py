@@ -252,6 +252,7 @@ async def patch_workspace(
         await ensure_airlock_version_change_allowed(workspace, resource_patch, airlock_request_repo)
         current_airlock_version = workspace.properties.get("airlock_version", 1)
         effective_airlock_version = (resource_patch.properties or {}).get("airlock_version", current_airlock_version)
+        target_template = None
         if effective_airlock_version == 2:
             target_version = resource_patch.templateVersion or workspace.templateVersion
             target_template = await resource_template_repo.get_template_by_name_and_version(
@@ -272,8 +273,25 @@ async def patch_workspace(
                     workspace, resource_patch, resource_template_repo, current_template, force_version_update
                 )
             if resource_patch.properties:
-                workspace_repo.validate_patch(
-                    resource_patch, resource_template_repo, current_template, strings.RESOURCE_ACTION_UPDATE
+                target_template = target_template or current_template
+                enriched_target_template = resource_template_repo.enrich_template(target_template, is_update=True)
+                candidate_properties = workspace_repo._deep_merge_dicts(
+                    workspace.properties, resource_patch.properties, merge_arrays=True
+                )
+                workspace_repo._remove_inactive_branch_properties(enriched_target_template, candidate_properties)
+                target_properties = workspace_repo._get_all_property_keys_from_template(enriched_target_template)
+                for path, _ in workspace_repo._get_leaf_properties(candidate_properties):
+                    schema_path = ".".join(part for part in path.split(".") if not part.isdigit())
+                    if schema_path not in target_properties:
+                        workspace_repo._remove_property_by_path(candidate_properties, schema_path)
+                await workspace_repo.validate_patch(
+                    resource_patch,
+                    resource_template_repo,
+                    current_template,
+                    strings.RESOURCE_ACTION_UPDATE,
+                    current_properties=workspace.properties,
+                    target_template=target_template,
+                    candidate_properties=candidate_properties,
                 )
 
             pending_upgrade_workspace = copy.deepcopy(workspace)
