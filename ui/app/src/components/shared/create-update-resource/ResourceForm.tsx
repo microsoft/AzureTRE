@@ -28,9 +28,10 @@ const FieldErrorTemplate = ({ errors = [], idSchema, schema, uiSchema }: FieldEr
   const widget = uiSchema?.["ui:widget"];
   const hasOptions = Boolean(schema?.enum || schema?.oneOf || schema?.anyOf);
   const usesTextField =
-    !hasOptions &&
     (schema?.type === "string" || schema?.type === "number" || schema?.type === "integer") &&
-    (widget === undefined || (typeof widget === "string" && TEXT_FIELD_WIDGETS.has(widget)));
+    (widget === undefined
+      ? !hasOptions
+      : typeof widget === "string" && TEXT_FIELD_WIDGETS.has(widget));
 
   // Fluent UI's BaseInputTemplate already passes rawErrors to TextField.errorMessage.
   if (errors.length === 0 || usesTextField) {
