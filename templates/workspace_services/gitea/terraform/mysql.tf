@@ -27,8 +27,8 @@ resource "azurerm_mysql_flexible_database" "gitea" {
   name                = "gitea"
   resource_group_name = data.azurerm_resource_group.ws.name
   server_name         = azurerm_mysql_flexible_server.gitea.name
-  charset             = "utf8"
-  collation           = "utf8_unicode_ci"
+  charset             = "utf8mb4"
+  collation           = "utf8mb4_bin"
 
   lifecycle { ignore_changes = [charset, collation] }
 }
