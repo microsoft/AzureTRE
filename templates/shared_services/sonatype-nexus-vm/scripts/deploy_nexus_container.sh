@@ -3,11 +3,12 @@
 ACR_NAME="${1:-}"
 NEXUS_IMAGE_TAG="${2:-latest}"
 MSI_CLIENT_ID="${3:-}"
+ACR_SUFFIX="${4:-azurecr.io}"
 
 # Determine which image to pull
 if [ -n "$ACR_NAME" ]; then
-  NEXUS_IMAGE="${ACR_NAME}.azurecr.io/sonatype/nexus3:${NEXUS_IMAGE_TAG}"
-  ACR_LOGIN_SERVER="${ACR_NAME}.azurecr.io"
+  NEXUS_IMAGE="${ACR_NAME}.${ACR_SUFFIX}/sonatype/nexus3:${NEXUS_IMAGE_TAG}"
+  ACR_LOGIN_SERVER="${ACR_NAME}.${ACR_SUFFIX}"
   echo "Pulling Nexus image from ACR: $NEXUS_IMAGE"
 
   # Login to ACR using managed identity via IMDS (bypasses firewall, uses private endpoint)

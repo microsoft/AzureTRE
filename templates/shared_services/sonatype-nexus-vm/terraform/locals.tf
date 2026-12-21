@@ -11,4 +11,14 @@ locals {
   }
   cmk_name                 = "tre-encryption-${var.tre_id}"
   encryption_identity_name = "id-encryption-${var.tre_id}"
+
+  # Key Vault's OAuth resource/audience and REST endpoint DNS suffix are not part of
+  # module.terraform_azurerm_environment_configuration's outputs, so they are looked up
+  # here directly, keyed the same way (by var.arm_environment) as that module's own maps.
+  key_vault_suffixes = {
+    public       = "vault.azure.net"
+    usgovernment = "vault.usgovcloudapi.net"
+  }
+  key_vault_suffix   = local.key_vault_suffixes[var.arm_environment]
+  key_vault_resource = "https://${local.key_vault_suffix}"
 }
