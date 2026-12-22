@@ -1,3 +1,5 @@
+from urllib.parse import unquote
+
 import pytest
 from mock import call, patch
 
@@ -788,6 +790,41 @@ def test_get_assignable_users_returns_users(ms_graph_query_mock):
     assert len(users) == 1
     assert users[0].displayName == "User 1"
     assert users[0].userPrincipalName == "User1@test.com"
+
+
+@patch("services.aad_authentication.AzureADAuthorization._ms_graph_query", return_value={"value": []})
+def test_get_assignable_users_matches_display_name_or_user_principal_name(ms_graph_query_mock):
+    AzureADAuthorization().get_assignable_users("jdoe", 7)
+
+    url = unquote(ms_graph_query_mock.call_args.args[0])
+    assert "$filter=startswith(displayName,'jdoe') or startswith(userPrincipalName,'jdoe')" in url
+    assert url.endswith("&$top=7")
+
+
+@patch("services.aad_authentication.AzureADAuthorization._ms_graph_query", return_value={"value": []})
+def test_get_assignable_users_escapes_the_search_text(ms_graph_query_mock):
+    AzureADAuthorization().get_assignable_users("O'Brien&$top=999")
+
+    url = ms_graph_query_mock.call_args.args[0]
+    assert "&$top=999" not in url
+    assert url.endswith("&$top=5")
+    assert "startswith(displayName,'O''Brien&$top=999')" in unquote(url)
+
+
+@patch("services.aad_authentication.AzureADAuthorization._get_auth_header", return_value={})
+@patch("services.aad_authentication.AzureADAuthorization._get_msgraph_token", return_value="token")
+@patch("services.aad_authentication.requests.request")
+def test_get_assignable_users_returns_only_the_first_page(request_mock, _, __):
+    request_mock.return_value.status_code = 200
+    request_mock.return_value.json.return_value = {
+        "value": [{"id": "1", "displayName": "User 1", "userPrincipalName": "user1@test.com", "mail": None}],
+        "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?$skiptoken=abc",
+    }
+
+    users = AzureADAuthorization().get_assignable_users("User", 1)
+
+    assert request_mock.call_count == 1
+    assert len(users) == 1
 
 
 @patch("services.aad_authentication.AzureADAuthorization._get_msgraph_token", return_value="token")
