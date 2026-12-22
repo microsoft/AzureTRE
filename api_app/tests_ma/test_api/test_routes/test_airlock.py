@@ -725,8 +725,9 @@ class TestAirlockRoutesThatRequireAirlockManagerRights:
         "api.dependencies.workspaces.WorkspaceRepository.get_deployed_workspace_by_id",
         return_value=sample_workspace(workspace_properties=sample_airlock_review_config()),
     )
+    @patch("services.airlock.WorkspaceRepository.get_workspace_by_id", return_value=sample_workspace(IMPORT_WORKSPACE_ID))
     async def test_post_create_review_user_resource_returns_200(
-        self, _, __, ___, ____, _____, ______, _______, app, client
+        self, _, __, ___, ____, _____, ______, _______, ________, app, client
     ):
         # Check the Airlock Request has been updated with VM information
         response = await client.post(
@@ -957,6 +958,7 @@ class TestAirlockRoutesThatRequireAirlockManagerRights:
         "api.dependencies.workspaces.WorkspaceRepository.get_deployed_workspace_by_id",
         return_value=sample_workspace(workspace_properties=sample_airlock_review_config()),
     )
+    @patch("services.airlock.WorkspaceRepository.get_workspace_by_id", return_value=sample_workspace(IMPORT_WORKSPACE_ID))
     async def test_post_create_review_user_resource_with_existing_unhealthy_resource_deletes_previous_and_redeploys(
         self,
         _,
@@ -967,6 +969,7 @@ class TestAirlockRoutesThatRequireAirlockManagerRights:
         ______,
         _______,
         ________,
+        _________,
         deploy_resource_mock,
         delete_review_resource_mock,
         app,

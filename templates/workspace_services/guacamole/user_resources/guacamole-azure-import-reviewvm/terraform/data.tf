@@ -1,3 +1,7 @@
+data "azurerm_client_config" "current" {
+  provider = azurerm.core
+}
+
 data "azurerm_resource_group" "core" {
   provider = azurerm.core
   name     = "rg-${var.tre_id}"

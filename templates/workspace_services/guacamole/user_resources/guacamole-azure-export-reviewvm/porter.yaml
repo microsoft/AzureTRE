@@ -1,7 +1,7 @@
 ---
 schemaVersion: 1.0.0
 name: tre-service-guacamole-export-reviewvm
-version: 2.0.9
+version: 2.1.0
 description: "An Azure TRE User Resource Template for reviewing Airlock export requests"
 dockerfile: Dockerfile.tmpl
 registry: azuretre
@@ -92,6 +92,9 @@ parameters:
   - name: key_store_id
     type: string
     default: ""
+  - name: workspace_subscription_id
+    type: string
+    default: ""
 
 outputs:
   - name: ip
@@ -138,6 +141,7 @@ install:
         airlock_request_sas_url: ${ bundle.parameters.airlock_request_sas_url }
         enable_cmk_encryption: ${ bundle.parameters.enable_cmk_encryption }
         key_store_id: ${ bundle.parameters.key_store_id }
+        workspace_subscription_id: ${ bundle.parameters.workspace_subscription_id }
       backendConfig:
         use_azuread_auth: "true"
         use_oidc: "true"
@@ -165,6 +169,7 @@ upgrade:
         airlock_request_sas_url: "unused"
         enable_cmk_encryption: ${ bundle.parameters.enable_cmk_encryption }
         key_store_id: ${ bundle.parameters.key_store_id }
+        workspace_subscription_id: ${ bundle.parameters.workspace_subscription_id }
       backendConfig:
         use_azuread_auth: "true"
         use_oidc: "true"
@@ -204,6 +209,7 @@ uninstall:
         airlock_request_sas_url: "unused"
         enable_cmk_encryption: ${ bundle.parameters.enable_cmk_encryption }
         key_store_id: ${ bundle.parameters.key_store_id }
+        workspace_subscription_id: ${ bundle.parameters.workspace_subscription_id }
       backendConfig:
         use_azuread_auth: "true"
         use_oidc: "true"

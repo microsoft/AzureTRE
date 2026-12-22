@@ -8,13 +8,14 @@ from azure.core.exceptions import ResourceNotFoundError
 def get_azure_resource_status(resource_id):
 
     resource_name = resource_id.split("/")[-1]
+    subscription_id = resource_id.split("/")[2]
     resource_group_name = resource_id.split("/")[4]
     resource_type = resource_id.split("/")[-3] + "/" + resource_id.split("/")[-2]
 
     try:
         if resource_type == "Microsoft.Compute/virtualMachines":
             vm_instance_view: models.VirtualMachineInstanceView = get_azure_vm_instance_view(
-                resource_name, resource_group_name
+                resource_name, resource_group_name, subscription_id
             )
             power_state = None
             if vm_instance_view.statuses is not None:
@@ -30,10 +31,10 @@ def get_azure_resource_status(resource_id):
     return {}
 
 
-def get_azure_vm_instance_view(vm_name, resource_group_name) -> models.VirtualMachineInstanceView:
+def get_azure_vm_instance_view(vm_name, resource_group_name, subscription_id) -> models.VirtualMachineInstanceView:
     compute_client = ComputeManagementClient(
         credentials.get_credential(),
-        subscription_id=config.SUBSCRIPTION_ID,
+        subscription_id=subscription_id,
         base_url=config.RESOURCE_MANAGER_ENDPOINT,
         credential_scopes=config.CREDENTIAL_SCOPES,
     )

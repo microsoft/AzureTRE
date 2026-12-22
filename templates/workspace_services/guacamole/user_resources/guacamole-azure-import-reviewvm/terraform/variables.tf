@@ -31,3 +31,8 @@ variable "enable_cmk_encryption" {
 variable "key_store_id" {
   type = string
 }
+variable "workspace_subscription_id" {
+  type        = string
+  description = "The id of the Azure subscription the workspace is deployed to"
+  default     = ""
+}
