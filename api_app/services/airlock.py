@@ -38,6 +38,7 @@ from api.routes.resource_helpers import save_and_deploy_resource, send_uninstall
 
 from db.repositories.user_resources import UserResourceRepository
 from db.repositories.workspace_services import WorkspaceServiceRepository
+from db.repositories.workspaces import WorkspaceRepository
 from db.repositories.operations import OperationRepository
 from db.repositories.airlock_requests import AirlockRequestRepository, _UNSET
 from db.repositories.resource_templates import ResourceTemplateRepository
@@ -300,6 +301,7 @@ async def create_review_vm(
     airlock_request: AirlockRequest,
     user: User,
     workspace: Workspace,
+    workspace_repo: WorkspaceRepository,
     user_resource_repo: UserResourceRepository,
     workspace_service_repo: WorkspaceServiceRepository,
     operation_repo: OperationRepository,
@@ -347,6 +349,7 @@ async def create_review_vm(
         review_workspace_id,
         review_workspace_service_id,
         user_resource_template_name,
+        workspace_repo,
         user_resource_repo,
         workspace_service_repo,
         operation_repo,
@@ -378,6 +381,7 @@ async def _deploy_vm(
     review_workspace_id: str,
     review_workspace_service_id: str,
     user_resource_template_name: str,
+    workspace_repo: WorkspaceRepository,
     user_resource_repo: UserResourceRepository,
     workspace_service_repo: WorkspaceServiceRepository,
     operation_repo: OperationRepository,
@@ -409,6 +413,14 @@ async def _deploy_vm(
         user.id,
         user.roles,
     )
+
+    # An import review VM is deployed in a different workspace from the request's
+    review_workspace = workspace
+    if review_workspace_id != workspace.id:
+        review_workspace = await workspace_repo.get_workspace_by_id(review_workspace_id)
+    review_subscription_id = review_workspace.properties.get("workspace_subscription_id")
+    if review_subscription_id:
+        user_resource.properties["workspace_subscription_id"] = review_subscription_id
 
     operation = await save_and_deploy_resource(
         resource=user_resource,

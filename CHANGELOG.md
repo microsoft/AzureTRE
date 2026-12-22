@@ -24,6 +24,8 @@ BUG FIXES:
 * Accept traffic to the core storage account only through its private endpoints and from trusted Azure services. Add private endpoints for the queue and table services, which the Airlock notifier Logic App uses. The Logic App reaches its content share through the virtual network, and Nexus keeps its boot diagnostics in managed storage.
   The notifier uses the AzureRM provider 4.57.0, which updates the Logic App in one request with all its app settings.
   (`core` 0.20.0, `tre-shared-service-airlock-notifier` 1.0.15, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
+* Get the power state of a VM from the subscription of the VM, and deploy an Airlock review VM in the subscription of its review workspace. A workspace in another subscription from the core showed no power state for its VMs, and the deployment of its review VMs looked for the workspace resources in the core subscription.
+  (`api` 0.29.1, `tre-service-guacamole-import-reviewvm` 2.1.0, `tre-service-guacamole-export-reviewvm` 2.1.0) ([#TBD](https://github.com/microsoft/AzureTRE/issues/TBD))
 
 ## (0.30.0)
 **BREAKING CHANGES**

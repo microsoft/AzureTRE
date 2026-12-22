@@ -11,6 +11,7 @@ from services.airlock import (
     delete_review_user_resource,
     check_email_exists,
     revoke_request,
+    _deploy_vm,
 )
 from models.domain.airlock_request import (
     AirlockRequest,
@@ -38,6 +39,7 @@ from services.airlock import (
     get_allowed_actions,
 )
 from db.repositories.airlock_requests import AirlockRequestRepository
+from models.domain.user_resource import UserResource
 from models.domain.workspace import Workspace
 from tests_ma.test_api.conftest import create_test_user, create_workspace_airlock_manager_user
 from azure.eventgrid import EventGridEvent
@@ -787,6 +789,65 @@ async def test_delete_review_user_resource_disables_the_resource_before_deletion
         user=create_test_user(),
     )
     disable_user_resource.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "review_workspace_id, workspace_properties, review_workspace_properties, expected_subscription_id",
+    [
+        (REVIEW_WORKSPACE_ID, {}, {"workspace_subscription_id": "review-sub"}, "review-sub"),
+        (WORKSPACE_ID, {"workspace_subscription_id": "request-sub"}, {}, "request-sub"),
+        (REVIEW_WORKSPACE_ID, {}, {}, None),
+    ],
+)
+@patch("services.airlock.save_and_deploy_resource")
+@patch("services.airlock.get_airlock_container_link", return_value="https://sas")
+async def test_deploy_vm_sets_review_workspace_subscription_id(
+    _, __, review_workspace_id, workspace_properties, review_workspace_properties, expected_subscription_id
+):
+    workspace = Workspace(
+        id=WORKSPACE_ID,
+        templateName="template name",
+        templateVersion="1.0",
+        etag="",
+        properties=workspace_properties,
+        resourcePath="test",
+    )
+    workspace_repo = AsyncMock()
+    workspace_repo.get_workspace_by_id.return_value = Workspace(
+        id=REVIEW_WORKSPACE_ID,
+        templateName="template name",
+        templateVersion="1.0",
+        etag="",
+        properties=review_workspace_properties,
+        resourcePath="test",
+    )
+    user_resource_repo = AsyncMock()
+    user_resource_repo.create_user_resource_item.return_value = (
+        UserResource(id=USER_RESOURCE_ID, templateName="test", templateVersion="0.0.1", etag="", properties={}),
+        None,
+    )
+
+    user_resource, _ = await _deploy_vm(
+        sample_airlock_request(AirlockRequestStatus.InReview),
+        create_test_user(),
+        workspace,
+        review_workspace_id,
+        WORKSPACE_SERVICE_ID,
+        "test-template",
+        workspace_repo,
+        user_resource_repo,
+        AsyncMock(),
+        AsyncMock(),
+        AsyncMock(),
+        AsyncMock(),
+    )
+
+    assert user_resource.properties.get("workspace_subscription_id") == expected_subscription_id
+    if review_workspace_id == WORKSPACE_ID:
+        workspace_repo.get_workspace_by_id.assert_not_awaited()
+    else:
+        workspace_repo.get_workspace_by_id.assert_awaited_once_with(REVIEW_WORKSPACE_ID)
 
 
 @patch("services.airlock.validate_request_status")
