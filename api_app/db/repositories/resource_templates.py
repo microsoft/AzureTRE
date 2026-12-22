@@ -187,10 +187,15 @@ class ResourceTemplateRepository(BaseRepository):
         workspace_service_template_name: str = "",
     ) -> dict:
         """
+        Validates that resourceType (if provided) matches the expected resource_type
         Validates that we don't have a version conflict
         Updates the current version for the template
         Saves to the database and returns the enriched template
         """
+        if template_input.resourceType is not None and template_input.resourceType != resource_type:
+            raise InvalidInput(
+                f"Invalid template - resourceType '{template_input.resourceType.value}' does not match expected '{resource_type.value}'"
+            )
         try:
             template = await self.get_template_by_name_and_version(
                 template_input.name, template_input.version, resource_type, workspace_service_template_name

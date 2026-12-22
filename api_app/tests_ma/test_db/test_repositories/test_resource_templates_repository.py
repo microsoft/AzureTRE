@@ -388,3 +388,18 @@ async def test_create_template_with_null_pipeline_creates_template_without_pipel
     input_user_resource_template.json_schema["pipeline"] = None
     created = await resource_template_repo.create_template(input_user_resource_template, ResourceType.UserResource)
     assert created.pipeline is None
+
+
+@pytest.mark.parametrize(
+    "payload_resource_type, expected_resource_type",
+    [
+        (ResourceType.WorkspaceService, ResourceType.Workspace),
+        (ResourceType.Workspace, ResourceType.WorkspaceService),
+    ],
+)
+async def test_create_and_validate_template_with_mismatched_resource_type_raises_invalid_input(
+    resource_template_repo, input_workspace_template, payload_resource_type, expected_resource_type
+):
+    input_workspace_template.resourceType = payload_resource_type
+    with pytest.raises(InvalidInput):
+        await resource_template_repo.create_and_validate_template(input_workspace_template, expected_resource_type)

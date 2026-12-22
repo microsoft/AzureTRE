@@ -2,6 +2,7 @@ from typing import Dict, List, Optional
 
 from pydantic import ConfigDict, BaseModel, Field
 
+from models.domain.resource import ResourceType
 from models.domain.resource_template import CustomAction, ResourceTemplate, Property
 
 
@@ -11,6 +12,7 @@ class ResourceTemplateInCreate(BaseModel):
     current: bool = Field(title="Mark this version as current")
     json_schema: Dict = Field(title="JSON Schema compliant template")
     customActions: List[CustomAction] = Field(default_factory=list, title="Custom actions")
+    resourceType: Optional[ResourceType] = Field(default=None, title="Resource type")
 
 
 class ResourceTemplateInResponse(ResourceTemplate):
