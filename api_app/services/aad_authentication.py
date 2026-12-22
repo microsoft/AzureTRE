@@ -1,6 +1,7 @@
 from collections import defaultdict
 from enum import Enum
 from typing import List
+from urllib.parse import quote
 
 import requests
 from msal import ConfidentialClientApplication
@@ -217,10 +218,11 @@ class AzureADAuthorization:
         return workspace_role_assignments_details
 
     def get_assignable_users(self, filter: str = "", maxResultCount: int = 5) -> List[AssignableUser]:
-        users_endpoint = (
-            f"{MICROSOFT_GRAPH_URL}/v1.0/users?$filter=startswith(displayName,'{filter}')&$top={maxResultCount}"
-        )
-        graph_data = self._ms_graph_query(users_endpoint, "GET")
+        # OData escapes a single quote in a string literal by doubling it
+        search = filter.replace("'", "''")
+        odata_filter = f"startswith(displayName,'{search}') or startswith(userPrincipalName,'{search}')"
+        users_endpoint = f"{MICROSOFT_GRAPH_URL}/v1.0/users?$filter={quote(odata_filter)}&$top={maxResultCount}"
+        graph_data = self._ms_graph_query(users_endpoint, "GET", follow_next_link=False)
         result = []
 
         for user_data in graph_data["value"]:
@@ -403,7 +405,7 @@ class AzureADAuthorization:
 
         return authInfo
 
-    def _ms_graph_query(self, url: str, http_method: str, json=None) -> dict:
+    def _ms_graph_query(self, url: str, http_method: str, json=None, follow_next_link: bool = True) -> dict:
         msgraph_token = self._get_msgraph_token()
         auth_headers = self._get_auth_header(msgraph_token)
         graph_data = {}
@@ -423,7 +425,7 @@ class AzureADAuthorization:
             if response.status_code == 200:
                 json_response = response.json()
                 graph_data = merge_dict(graph_data, json_response)
-                if "@odata.nextLink" in json_response:
+                if follow_next_link and "@odata.nextLink" in json_response:
                     url = json_response["@odata.nextLink"]
             else:
                 logger.error(f"MS Graph query to: {url} failed with status code {response.status_code}")

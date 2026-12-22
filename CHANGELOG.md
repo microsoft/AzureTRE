@@ -32,6 +32,7 @@ BUG FIXES:
 * Accept traffic to the core storage account only through its private endpoints and from trusted Azure services. Add private endpoints for the queue and table services, which the Airlock notifier Logic App uses. The Logic App reaches its content share through the virtual network, and Nexus keeps its boot diagnostics in managed storage.
   The notifier uses the AzureRM provider 4.57.0, which updates the Logic App in one request with all its app settings.
   (`core` 0.20.0, `tre-shared-service-airlock-notifier` 1.0.15, `tre-shared-service-sonatype-nexus` 3.11.6) ([#5294](https://github.com/microsoft/AzureTRE/issues/5294))
+* Match the user search of workspace role assignment on the user principal name as well as the display name. Escape the search text, so that a name with a single quote, such as O'Brien, no longer breaks the search. Return at most the requested number of users, instead of every matching user. (`api` 0.29.1) ([#5354](https://github.com/microsoft/AzureTRE/pull/5354))
 
 ## (0.30.0)
 **BREAKING CHANGES**
