@@ -132,6 +132,10 @@ class ResourceTemplate(AzureTREModel):
         default_factory=list,
         title="If not empty, the user is required to have one of these roles to install the template",
     )
+    allowedWorkspaceTemplates: Optional[List[str]] = Field(
+        default_factory=list,
+        title="If not empty, the template can only be used in these workspace templates",
+    )
     properties: Dict[str, Property] = Field(title="Template properties")
     allOf: Optional[List[dict]] = Field(
         default=None, title="All Of", description="Used for conditionally showing and validating fields"

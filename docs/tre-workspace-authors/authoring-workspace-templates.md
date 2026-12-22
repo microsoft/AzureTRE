@@ -101,6 +101,12 @@ Azure TRE rejects unexpected resource properties and PATCH changes to properties
 
 Registration preserves the root validation fields `properties`, `required`, `allOf` and `$defs`, together with `$schema` and `$id`. The root type is always `object`. Other root validation keywords are not preserved.
 
+User-resource templates can set the optional root metadata property `allowedWorkspaceTemplates` to a list of exact workspace
+template names, for example `["tre-workspace-airlock-import-review"]`. If the property is absent or the list is empty, the
+template is allowed in all workspace templates. A non-empty list is enforced by the workspace-scoped template list and
+create route. Custom workspace templates derived from a restricted template must be listed explicitly by their own
+template name. This restriction does not affect Airlock review VM creation through the Airlock flow.
+
 Put conditional rules inside `allOf`, rather than using root `if`, `then` or `else`. Property schemas can contain local references such as `#/$defs/label`, nested object and array constraints, and nullable types. Form rendering remains limited to the features supported by React JSON Schema Form. This is not full JSON Schema conformance.
 
 Keep Azure TRE annotations such as `updateable` and `readOnly` on the property itself when using a `$ref`. A reusable definition does not supply these annotations to Azure TRE's resource processing.

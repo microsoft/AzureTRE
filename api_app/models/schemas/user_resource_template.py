@@ -52,6 +52,7 @@ class UserResourceTemplateInCreate(ResourceTemplateInCreate):
                     "description": "These is a test user resource template schema",
                     "required": [],
                     "authorizedRoles": [],
+                    "allowedWorkspaceTemplates": [],
                     "properties": {},
                 },
                 "customActions": [

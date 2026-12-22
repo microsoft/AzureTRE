@@ -2513,7 +2513,12 @@ class TestWorkspaceServiceRoutesThatRequireOwnerOrResearcherRights:
         "api.routes.workspaces.ResourceTemplateRepository.get_templates_information",
         return_value=[ResourceTemplateInformation(name="test")],
     )
-    async def test_get_user_resource_templates_returns_templates(self, _, __, app, client):
+    async def test_get_user_resource_templates_returns_templates(
+        self, get_templates_information_mock, get_workspace_mock, app, client
+    ):
+        workspace = sample_workspace()
+        get_workspace_mock.return_value = workspace
+
         response = await client.get(
             app.url_path_for(
                 strings.API_GET_USER_RESOURCE_TEMPLATES_IN_WORKSPACE,
@@ -2522,6 +2527,8 @@ class TestWorkspaceServiceRoutesThatRequireOwnerOrResearcherRights:
             )
         )
         assert response.status_code == status.HTTP_200_OK
+        get_templates_information_mock.assert_called_once()
+        assert get_templates_information_mock.call_args.kwargs["workspace_template_name"] == workspace.templateName
 
     # [GET] /workspaces/{workspace_id}/workspace-services
     @patch("api.routes.workspaces.enrich_resources_with_available_upgrades", return_value=None)
@@ -2710,6 +2717,83 @@ class TestWorkspaceServiceRoutesThatRequireOwnerOrResearcherRights:
 
         assert response.status_code == status.HTTP_202_ACCEPTED
         assert response.json()["operation"]["resourceId"] == USER_RESOURCE_ID
+
+    # [POST] /workspaces/{workspace_id}/workspace-services/{service_id}/user-resources
+    @patch("api.routes.workspaces.save_and_deploy_resource")
+    @patch("api.dependencies.workspaces.WorkspaceRepository.get_deployed_workspace_by_id")
+    @patch("api.dependencies.workspaces.WorkspaceServiceRepository.get_deployed_workspace_service_by_id")
+    @patch("api.routes.workspaces.UserResourceRepository.create_user_resource_item")
+    async def test_post_user_resources_rejects_template_not_allowed_for_workspace(
+        self,
+        create_user_resource_item_mock,
+        get_workspace_service_mock,
+        get_workspace_mock,
+        save_and_deploy_resource_mock,
+        app,
+        client,
+        sample_user_resource_input_data,
+    ):
+        workspace = sample_workspace()
+        template = sample_resource_template()
+        template.allowedWorkspaceTemplates = ["tre-workspace-airlock-import-review"]
+        get_workspace_mock.return_value = workspace
+        get_workspace_service_mock.return_value = sample_workspace_service()
+        create_user_resource_item_mock.return_value = (sample_user_resource_object(), template)
+
+        response = await client.post(
+            app.url_path_for(strings.API_CREATE_USER_RESOURCE, workspace_id=WORKSPACE_ID, service_id=SERVICE_ID),
+            json=sample_user_resource_input_data,
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.text == (
+            f"Template '{template.name}' cannot be used in a workspace of type '{workspace.templateName}'"
+        )
+        save_and_deploy_resource_mock.assert_not_called()
+
+    # [POST] /workspaces/{workspace_id}/workspace-services/{service_id}/user-resources
+    @patch("api.routes.workspaces.save_and_deploy_resource")
+    @patch("api.dependencies.workspaces.WorkspaceRepository.get_deployed_workspace_by_id")
+    @patch("api.dependencies.workspaces.WorkspaceServiceRepository.get_deployed_workspace_service_by_id")
+    @patch("api.routes.workspaces.UserResourceRepository.create_user_resource_item")
+    @pytest.mark.parametrize(
+        ("allowed_workspace_templates", "set_allowlist"),
+        [
+            (["tre-workspace-base"], True),
+            ([], True),
+            (None, True),
+            (None, False),
+        ],
+    )
+    async def test_post_user_resources_allows_workspace_template_variants(
+        self,
+        create_user_resource_item_mock,
+        get_workspace_service_mock,
+        get_workspace_mock,
+        save_and_deploy_resource_mock,
+        allowed_workspace_templates,
+        set_allowlist,
+        app,
+        client,
+        sample_user_resource_input_data,
+    ):
+        get_workspace_mock.return_value = sample_workspace()
+        get_workspace_service_mock.return_value = sample_workspace_service()
+        template = sample_resource_template()
+        if set_allowlist:
+            template.allowedWorkspaceTemplates = allowed_workspace_templates
+        create_user_resource_item_mock.return_value = (sample_user_resource_object(), template)
+        save_and_deploy_resource_mock.return_value = sample_resource_operation(
+            resource_id=USER_RESOURCE_ID, operation_id=OPERATION_ID
+        )
+
+        response = await client.post(
+            app.url_path_for(strings.API_CREATE_USER_RESOURCE, workspace_id=WORKSPACE_ID, service_id=SERVICE_ID),
+            json=sample_user_resource_input_data,
+        )
+
+        assert response.status_code == status.HTTP_202_ACCEPTED
+        save_and_deploy_resource_mock.assert_awaited_once()
 
     # [POST] /workspaces/{workspace_id}/workspace-services/{service_id}/user-resources
     @patch("api.routes.workspaces.ResourceTemplateRepository.get_template_by_name_and_version")
