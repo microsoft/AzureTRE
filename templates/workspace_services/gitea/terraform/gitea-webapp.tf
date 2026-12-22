@@ -37,6 +37,7 @@ resource "azurerm_linux_web_app" "gitea" {
 
   app_settings = {
     WEBSITES_PORT                                    = "3000"
+    WEBSITES_CONTAINER_START_TIME_LIMIT              = "1800"
     WEBSITES_ENABLE_APP_SERVICE_STORAGE              = true
     GITEA_USERNAME                                   = "giteaadmin"
     GITEA_PASSWD                                     = "@Microsoft.KeyVault(SecretUri=${azurerm_key_vault_secret.gitea_password.id})"
@@ -53,12 +54,14 @@ resource "azurerm_linux_web_app" "gitea" {
     GITEA__log_0x2E_console__COLORIZE                = "false" # Azure monitor doens't show colors, so this is easier to read.
     GITEA__openid__ENABLE_OPENID_SIGNIN              = "true"
     GITEA__openid__ENABLE_OPENID_SIGNUP              = "false"
-    GITEA__picture__DISABLE_GRAVATAR                 = "true" # external avaters are not available due to network restrictions
     GITEA__security__INSTALL_LOCK                    = true
     GITEA__service__DISABLE_REGISTRATION             = false
     GITEA__service__ALLOW_ONLY_EXTERNAL_REGISTRATION = true
     GITEA__service__SHOW_REGISTRATION_BUTTON         = false
     GITEA__database__SSL_MODE                        = "true"
+    GITEA__database__CHARSET_COLLATION               = "utf8mb4_bin"
+    GITEA__database__LOG_SQL                         = "false"
+    GITEA__database__SLOW_QUERY_THRESHOLD            = "0s"
     GITEA__database__DB_TYPE                         = "mysql"
     GITEA__database__HOST                            = azurerm_mysql_flexible_server.gitea.fqdn
     GITEA__database__NAME                            = azurerm_mysql_flexible_database.gitea.name

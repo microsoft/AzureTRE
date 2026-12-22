@@ -109,6 +109,7 @@ jobs:
               - 'devops/scripts/validate_ci_cleanup.py'
               - 'devops/scripts/vm_size_report.py'
               - 'devops/scripts/vm_size_catalogue.txt'
+              - 'devops/region_check/**'
               - 'devops/scripts/kv_add_network_exception.sh'
               - 'core/terraform/deploy.sh'
               - 'core/terraform/mgmt_storage_private_endpoint.sh'
